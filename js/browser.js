@@ -11,8 +11,24 @@ const frameFriendly = [
   /(^|\.)archive\.org$/i, /^dialed-up\.github\.io$/i, /^bandcamp\.com$/i, /^w\.soundcloud\.com$/i, /^player\.vimeo\.com$/i, /^player\.twitch\.tv$/i,
 ];
 
-const READER = "https://dialedup-push.stickyarcadecloud.workers.dev/read";
-const SEARCH = (q) => "https://lite.duckduckgo.com/lite/?q=" + encodeURIComponent(q);
+const SERVER = "https://dialedup-push.stickyarcadecloud.workers.dev";
+const READER = SERVER + "/read";
+const SEARCH = (q) => "https://www.google.com/search?q=" + encodeURIComponent(q);
+
+// Live browsing: real sites load through DialedUp's server (from its own separate address) with a browsing pass.
+let pass = null, passUntil = 0;
+async function browsePass() {
+  if (pass && Date.now() < passUntil) return pass;
+  const { auth, appCheckToken } = await import("./firebase.js");
+  if (!auth.currentUser) return null;
+  const token = await auth.currentUser.getIdToken();
+  const r = await fetch(SERVER + "/browse-pass", { method: "POST", headers: { "content-type": "application/json", "x-du-appcheck": await appCheckToken() }, body: JSON.stringify({ token }) });
+  const d = await r.json().catch(() => null);
+  if (!d?.pass) return null;
+  pass = d.pass; passUntil = Date.now() + (d.hours || 8) * 3600000 - 10 * 60000;
+  return pass;
+}
+const liveURL = (p, url) => `${SERVER}/web?t=${encodeURIComponent(p)}&u=${encodeURIComponent(url)}`;
 
 /** Asks the DialedUp server for a page's readable parts. */
 async function fetchReader(url) {
@@ -66,7 +82,7 @@ function unwrap(href) {
 const startLinks = [
   ["📰", "CNN", "https://www.cnn.com"], ["📰", "NBC News", "https://www.nbcnews.com"], ["📰", "New York Times", "https://www.nytimes.com"],
   ["📻", "NPR", "https://www.npr.org"], ["🌍", "BBC", "https://www.bbc.com/news"], ["🏀", "ESPN", "https://www.espn.com"],
-  ["▶️", "YouTube", "https://www.youtube.com/"], ["📚", "Wikipedia", "https://en.wikipedia.org/wiki/AOL"], ["🗺", "Maps", "https://www.openstreetmap.org"],
+  ["▶️", "YouTube", "https://www.youtube.com/"], ["🔎", "Google", "https://www.google.com/"], ["📚", "Wikipedia", "https://en.wikipedia.org/wiki/AOL"], ["🗺", "Maps", "https://www.openstreetmap.org"],
   ["🎵", "SoundCloud", "https://soundcloud.com"], ["🛒", "Amazon", "https://www.amazon.com"], ["🌤", "Weather.gov", "https://www.weather.gov"],
 ];
 
@@ -138,6 +154,7 @@ export function openBrowser(url = "", meta = {}) {
       const urlBox = body.querySelector(".br-url");
       const msg = body.querySelector(".br-msg");
 
+      let loadSeq = 0;
       const render = (entry) => {
         const { url, meta } = entry;
         urlBox.value = url || "";
@@ -157,14 +174,44 @@ export function openBrowser(url = "", meta = {}) {
           view.innerHTML = `<iframe src="${esc(embeddable(url))}" referrerpolicy="no-referrer-when-downgrade"
             allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>`;
           view.querySelector("iframe").onload = () => (msg.textContent = "Done");
-        } else {
+        } else if (entry.reader) {
           readerView(url, host, meta);
+        } else {
+          liveView(url, host, meta);
         }
       };
 
-      let loadSeq = 0;
+      const liveView = async (url, host, meta) => {
+        const my = ++loadSeq;
+        msg.textContent = `Dialing up ${host}…`;
+        view.innerHTML = `<div class="br-loading"><div class="br-site">🌐</div><p class="small muted">Dialing up ${esc(host)}…</p></div>`;
+        let p = null;
+        try { p = await browsePass(); } catch {}
+        if (my !== loadSeq) return;
+        if (!p) { readerView(url, host, meta); return; }
+        view.innerHTML = `<iframe class="br-live" src="${esc(liveURL(p, url))}" referrerpolicy="no-referrer"
+          sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals"
+          allow="autoplay; encrypted-media; fullscreen; picture-in-picture; clipboard-write" allowfullscreen></iframe>`;
+        view.querySelector("iframe").onload = () => { if (my === loadSeq) msg.innerHTML = `Done · <a href="#" data-reader>📖 Text-only view</a>`;
+          msg.querySelector("[data-reader]")?.addEventListener("click", (e) => { e.preventDefault(); if (hist[pos]) { hist[pos].reader = true; render(hist[pos]); } }); };
+      };
+      // The page inside tells us where it went, so the address bar and Back button keep up
+      const onLive = (e) => {
+        if (e.origin !== SERVER || !e.data?.duNav || !getWindow(id)) return;
+        const frame = view.querySelector("iframe.br-live");
+        if (!frame || e.source !== frame.contentWindow) return;
+        const u = String(e.data.duNav);
+        if (!/^https?:\/\//.test(u)) return;
+        if (hist[pos] && hist[pos].url !== u) { hist.splice(pos + 1); hist.push({ url: u, meta: {} }); pos = hist.length - 1; }
+        urlBox.value = u;
+        let h = ""; try { h = new URL(u).hostname.replace(/^www\./, ""); } catch {}
+        setTitle(id, `DialedUp Browser — ${String(e.data.duTitle || h).slice(0, 40)}`);
+      };
+      window.addEventListener("message", onLive);
+
       const readerView = async (url, host, meta) => {
         const my = ++loadSeq;
+        if (/(^|\.)google\.[a-z.]+$/.test(host)) { fallbackCard(url, host, meta, ""); return; }
         msg.textContent = `Loading ${host}…`;
         view.innerHTML = `<div class="br-loading"><div class="br-site">🌐</div><p class="small muted">Dialing up ${esc(host)}…</p></div>`;
         let d;
@@ -178,7 +225,8 @@ export function openBrowser(url = "", meta = {}) {
         if ((page.textContent || "").trim().length < 40) { fallbackCard(url, host, meta, "This page needs the full site to work."); return; }
         let realHost = host;
         try { realHost = new URL(d.url).hostname.replace(/^www\./, ""); } catch {}
-        view.innerHTML = `<div class="br-rbar small"><span>📖 Reader view of <b>${esc(d.site || realHost)}</b></span><a href="${esc(webURL(d.url) || url)}" target="_blank" rel="noopener">Full site ↗</a></div>`;
+        view.innerHTML = `<div class="br-rbar small"><span>📖 Text-only view of <b>${esc(d.site || realHost)}</b> · <a href="#" data-live>Live view</a></span><a href="${esc(webURL(d.url) || url)}" target="_blank" rel="noopener">Full site ↗</a></div>`;
+        view.querySelector("[data-live]").onclick = (e) => { e.preventDefault(); if (hist[pos]) { hist[pos].reader = false; render(hist[pos]); } };
         if (d.title) { const h = document.createElement("div"); h.className = "br-rtitle"; h.textContent = d.title; view.appendChild(h); }
         view.appendChild(page);
         view.scrollTop = 0;

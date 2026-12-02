@@ -199,6 +199,193 @@ async function readPage(target) {
   return { url: base, title: title.trim().replace(/\s+/g, " "), image, desc, site, html: pick.join(""), size };
 }
 
+// ----- Web search for the DialedUp Browser: Google first, then other engines if Google says no -----
+const stripTags = (h) => String(h || "").replace(/<[^>]*>/g, " ").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;|&#x27;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
+const decodeAttr = (v) => String(v || "").replace(/&amp;/g, "&").replace(/&#x3d;|&#61;/gi, "=");
+function bingTarget(href) {
+  try {
+    const u = new URL(href);
+    if (/bing\.com$/.test(u.hostname) && u.pathname.startsWith("/ck/a")) {
+      const enc = (u.searchParams.get("u") || "").replace(/^a1/, "").replace(/-/g, "+").replace(/_/g, "/");
+      return atob(enc + "===".slice((enc.length + 3) % 4));
+    }
+  } catch {}
+  return href;
+}
+const ENGINES = [
+  { name: "Google", url: (q) => `https://www.google.com/search?q=${encodeURIComponent(q)}&gbv=1&hl=en&num=12`, ua: "Lynx/2.9.0dev.12 libwww-FM/2.14 SSL-MM/1.4.1 GNUTLS/3.7.8",
+    parse(h) {
+      const out = [];
+      for (const m of h.matchAll(/<a href="\/url\?q=([^"&]+)[^"]*"[^>]*>([\s\S]*?)<\/a>/g)) {
+        const url = decodeURIComponent(m[1]);
+        if (/^https?:\/\/(www\.|maps\.|accounts\.|support\.|policies\.)?google\./.test(url)) continue;
+        const rest = h.slice(m.index + m[0].length, m.index + m[0].length + 900);
+        out.push({ url, title: stripTags(m[2]), snippet: stripTags(rest).slice(0, 220) });
+      }
+      return out;
+    } },
+  { name: "DuckDuckGo", url: (q) => `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`,
+    parse(h) {
+      const out = [];
+      for (const m of h.matchAll(/<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>([\s\S]{0,1500}?)(?=class="result__a"|$)/g)) {
+        let url = decodeAttr(m[1]);
+        try { const u = new URL(url, "https://duckduckgo.com"); url = u.searchParams.get("uddg") || u.toString(); } catch {}
+        const sn = /class="result__snippet"[^>]*>([\s\S]*?)<\/a>/.exec(m[3]);
+        if (!/duckduckgo\.com\/y\.js/.test(url)) out.push({ url, title: stripTags(m[2]), snippet: stripTags(sn?.[1]).slice(0, 220) });
+      }
+      return out;
+    } },
+  { name: "Bing", url: (q) => `https://www.bing.com/search?q=${encodeURIComponent(q)}&setlang=en`,
+    parse(h) {
+      const out = [];
+      for (const m of h.matchAll(/<li class="b_algo"[\s\S]*?<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>([\s\S]*?)<\/li>/g)) {
+        const sn = /<p[^>]*>([\s\S]*?)<\/p>/.exec(m[3]);
+        out.push({ url: bingTarget(decodeAttr(m[1])), title: stripTags(m[2]), snippet: stripTags(sn?.[1]).slice(0, 220) });
+      }
+      return out;
+    } },
+  { name: "Mojeek", url: (q) => `https://www.mojeek.com/search?q=${encodeURIComponent(q)}`,
+    parse(h) {
+      const out = [];
+      for (const m of h.matchAll(/<a[^>]*class="title"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>([\s\S]{0,1200}?)(?=class="title"|$)/g)) {
+        const sn = /<p class="s">([\s\S]*?)<\/p>/.exec(m[3]);
+        out.push({ url: decodeAttr(m[1]), title: stripTags(m[2]), snippet: stripTags(sn?.[1]).slice(0, 220) });
+      }
+      return out;
+    } },
+];
+async function webSearch(q) {
+  const tried = [];
+  for (const e of ENGINES) {
+    try {
+      const r = await fetch(e.url(q), { cf: { cacheTtl: 600, cacheEverything: true }, headers: { "user-agent": e.ua || "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
+        accept: "text/html", "accept-language": "en-US,en;q=0.9" } });
+      const h = r.ok ? await r.text() : "";
+      const results = (r.ok && !/\/sorry\//.test(r.url) ? e.parse(h) : []).filter((x) => /^https?:\/\//.test(x.url) && x.title).slice(0, 12);
+      tried.push(`${e.name}:${r.status}:${results.length}`);
+      if (results.length) return { search: true, q, engine: e.name, results, tried };
+    } catch (err) { tried.push(`${e.name}:error`); }
+  }
+  return { search: true, q, engine: "", results: [], tried, error: "Search is busy right now." };
+}
+
+// ----- Live browsing: real sites shown inside the DialedUp Browser -----
+// Sites tell your web browser "don't show me inside another site". This route fetches the page for a signed-in
+// member and passes it on without that instruction, from this server's own address (never dialedup.lol, so a
+// site can't touch DialedUp accounts). Pictures, styles and scripts still load straight from the real site.
+const PASS_HOURS = 8;
+async function passKey(env) {
+  return crypto.subtle.importKey("raw", new TextEncoder().encode("du-browse:" + env.MAIL_KEY), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+}
+async function makePass(env, uid) {
+  const exp = String(Date.now() + PASS_HOURS * 3600000);
+  return `${uid}.${exp}.${await makePassAt(env, uid, exp)}`;
+}
+async function checkPass(env, pass) {
+  const [uid, exp, sig] = String(pass || "").split(".");
+  if (!uid || !exp || !sig || !(Number(exp) > Date.now())) return null;
+  const good = await makePassAt(env, uid, exp);
+  return good === sig ? uid : null;
+}
+async function makePassAt(env, uid, exp) {
+  return b64(new Uint8Array(await crypto.subtle.sign("HMAC", await passKey(env), new TextEncoder().encode(`${uid}.${exp}`)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+const htmlEsc = (v) => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const LIVE_HEADERS = (extra = {}) => ({
+  "content-type": "text/html; charset=utf-8",
+  // only DialedUp may show these pages, so nobody can use them to fake a site somewhere else
+  "content-security-policy": "frame-ancestors https://dialedup.lol https://www.dialedup.lol https://dialed-up.github.io",
+  "referrer-policy": "no-referrer", "cache-control": "private, max-age=120", "x-robots-tag": "noindex, nofollow", ...extra,
+});
+
+/** The little helper put into every live page: keeps links and searches inside the DialedUp Browser. */
+function liveHelper(pass, base, origin) {
+  const cfg = JSON.stringify({ p: pass, b: base, o: origin }).replace(/</g, "\\u003c");
+  return `<script>(function(){var C=${cfg};
+var W=C.o+"/web?t="+encodeURIComponent(C.p)+"&u=";
+function abs(u){try{return new URL(u,C.b)}catch(e){return null}}
+function go(u,newTab){var x=abs(u);if(!x||!/^https?:$/.test(x.protocol))return false;
+ if(newTab){window.open(x.href,"_blank","noopener");return true}
+ try{parent.postMessage({duNav:x.href},"*")}catch(e){}location.href=W+encodeURIComponent(x.href);return true}
+try{parent.postMessage({duNav:C.b,duTitle:document.title||""},"*")}catch(e){}
+addEventListener("load",function(){try{parent.postMessage({duNav:C.b,duTitle:document.title||""},"*")}catch(e){}});
+document.addEventListener("click",function(e){if(e.button||e.metaKey||e.ctrlKey||e.shiftKey)return;
+ var a=e.target&&e.target.closest&&e.target.closest("a[href]");if(!a)return;var h=a.getAttribute("href")||"";
+ if(!h||h.charAt(0)==="#"||/^(javascript|mailto|tel|sms):/i.test(h))return;
+ var x=abs(h),cur=abs(C.b);if(x&&cur&&x.origin===cur.origin&&x.pathname===cur.pathname&&x.search===cur.search&&x.hash)return;
+ if(go(h,false)){e.preventDefault();e.stopImmediatePropagation()}},true);
+document.addEventListener("submit",function(e){var f=e.target;if(!f||!f.getAttribute)return;
+ var m=(f.getAttribute("method")||"get").toLowerCase(),act=abs(f.getAttribute("action")||C.b);if(!act)return;
+ e.preventDefault();e.stopImmediatePropagation();
+ if(m!=="get"){f.setAttribute("target","_blank");f.setAttribute("action",act.href);HTMLFormElement.prototype.submit.call(f);return}
+ var fd=new FormData(f);if(e.submitter&&e.submitter.name)fd.append(e.submitter.name,e.submitter.value||"");
+ act.search="";fd.forEach(function(v,k){if(typeof v==="string")act.searchParams.append(k,v)});go(act.href,false)},true);
+var wo=window.open;window.open=function(u){if(u){var x=abs(u);if(x)return wo.call(window,x.href,"_blank","noopener")}return null};
+})();</script>`;
+}
+
+/** A simple page from DialedUp (search results, errors) shown in the live browser. */
+function livePage(title, inner, pass, origin, base) {
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${htmlEsc(title)}</title>
+${liveHelper(pass, base, origin)}
+<style>body{font:15px/1.5 Verdana,sans-serif;margin:0;color:#222;background:#fff}.wrap{max-width:720px;margin:0 auto;padding:14px 16px}
+.logo{font:bold 22px Georgia,serif;color:#5b2a86;margin:4px 0 10px}form{display:flex;gap:6px}input{flex:1;font-size:16px;padding:8px 12px;border:2px solid #b9a3d9;border-radius:22px}
+button{font-size:15px;padding:8px 14px;border-radius:22px;border:0;background:#6a2fb0;color:#fff;font-weight:bold}.r{margin:16px 0}.r a{font-size:17px;color:#1a0dab;text-decoration:none}
+.r a:hover{text-decoration:underline}.u{color:#0b6e2e;font-size:12px;word-break:break-all}.s{color:#444;font-size:13px}.m{color:#777;font-size:12px}.ext{display:inline-block;margin-top:6px}</style></head>
+<body><div class="wrap">${inner}</div></body></html>`;
+}
+function searchPage(d, pass, origin) {
+  const q = d.q || "";
+  const box = `<div class="logo">🔎 DialedUp Search</div><form action="https://www.google.com/search" method="get"><input name="q" value="${htmlEsc(q)}" placeholder="Search the web" autofocus><button>Search</button></form>`;
+  if (!q) return livePage("DialedUp Search", box + `<p class="m">Search the whole web right here. Results come from Google when it allows it, or another search engine when it doesn't.</p>`, pass, origin, "https://www.google.com/");
+  const list = d.results.length ? d.results.map((r) => `<div class="r"><a href="${htmlEsc(r.url)}">${htmlEsc(r.title)}</a><div class="u">${htmlEsc(r.url.replace(/^https?:\/\/(www\.)?/, "").slice(0, 90))}</div>${r.snippet ? `<div class="s">${htmlEsc(r.snippet)}</div>` : ""}</div>`).join("")
+    : `<p>No results right now. Try again in a moment.</p>`;
+  return livePage(`${q} - DialedUp Search`, box + `<p class="m">${d.engine ? `Results from ${htmlEsc(d.engine)}` : ""} · <a class="ext" href="https://www.google.com/search?q=${encodeURIComponent(q)}" target="_blank" rel="noopener">Open in real Google ↗</a></p>` + list,
+    pass, origin, `https://www.google.com/search?q=${encodeURIComponent(q)}`);
+}
+
+async function liveBrowse(env, url, pass) {
+  const origin = url.origin;
+  let target;
+  try { target = new URL(url.searchParams.get("u") || ""); } catch { return new Response("Bad address", { status: 400 }); }
+  // Google / search engines: DialedUp's own search page with real results (Google blocks servers from its own page)
+  if (/(^|\.)(google\.[a-z.]+|bing\.com|duckduckgo\.com|search\.yahoo\.com)$/i.test(target.hostname) && /^\/(search|html\/?|lite\/?|webhp)?$/.test(target.pathname)) {
+    const q = (target.searchParams.get("q") || target.searchParams.get("p") || "").trim().slice(0, 200);
+    return new Response(searchPage(q ? await webSearch(q) : { q: "", results: [] }, pass, origin), { headers: LIVE_HEADERS() });
+  }
+  const oops = (why) => new Response(livePage("Can't show this page", `<div class="logo">🌐 Hmm…</div><p>${htmlEsc(why)}</p><p><a class="ext" href="${htmlEsc(target.href)}" target="_blank" rel="noopener">Open ${htmlEsc(target.hostname)} in a new tab ↗</a></p>`, pass, origin, target.href), { headers: LIVE_HEADERS() });
+  let res = null, cur = target;
+  try {
+    for (let hop = 0; hop < 6; hop++) {
+      if (!okHost(cur)) return oops("That address can't be opened.");
+      res = await fetch(cur.toString(), { redirect: "manual", headers: {
+        "user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+        accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", "accept-language": "en-US,en;q=0.9", "upgrade-insecure-requests": "1" } });
+      const loc = res.headers.get("location");
+      if (res.status >= 300 && res.status < 400 && loc) { cur = new URL(loc, cur); continue; }
+      break;
+    }
+  } catch { return oops(`${target.hostname} didn't answer.`); }
+  if (!res) return oops("Too many redirects.");
+  const type = res.headers.get("content-type") || "";
+  // Not a web page (picture, PDF, file): let the browser get it straight from the site
+  if (!/text\/html|application\/xhtml/.test(type)) return Response.redirect(cur.toString(), 302);
+  if (res.status >= 400 && res.status !== 404) return oops(`${cur.hostname} won't let DialedUp's browser in right now (error ${res.status}). It opens fine in a new tab.`);
+  const base = cur.toString();
+  let injected = false;
+  const inject = liveHelper(pass, base, origin);
+  const out = new HTMLRewriter()
+    .on('meta[http-equiv]', { element(e) { if (/content-security-policy|refresh/i.test(e.getAttribute("http-equiv") || "")) e.remove(); } })
+    .on("base", { element(e) { e.remove(); } })
+    .on("head", { element(e) { e.prepend(`<base href="${htmlEsc(base)}">` + inject, { html: true }); injected = true; } })
+    .on("body", { element(e) { if (!injected) { e.prepend(`<base href="${htmlEsc(base)}">` + inject, { html: true }); injected = true; } } })
+    .on("a[target], form[target]", { element(e) { e.removeAttribute("target"); } })
+    .on("link[rel=manifest], link[rel=serviceworker]", { element(e) { e.remove(); } })
+    .on("[integrity]", { element(e) { e.removeAttribute("integrity"); } })
+    .transform(new Response(res.body, { status: 200, headers: { "content-type": type } }));
+  return new Response(out.body, { status: res.status === 404 ? 404 : 200, headers: LIVE_HEADERS() });
+}
+
 export default {
   async fetch(req, env, ctx) {
     if (req.method === "OPTIONS") return new Response(null, { headers: cors(req) });
@@ -207,6 +394,16 @@ export default {
     if (req.method === "GET" && url.pathname === "/") return json(req, { ok: true, service: "DialedUp push" });
 
     // ----- Files people send in IMs (up to 25 MB, kept 24 hours) -----
+    if (req.method === "GET" && url.pathname === "/web") {
+      const who = await checkPass(env, url.searchParams.get("t"));
+      if (!who) return new Response(livePage("Sign on again", `<div class="logo">🔒 Browsing pass expired</div><p>Close and reopen the DialedUp Browser to keep browsing.</p>`, "", url.origin, "https://dialedup.lol/"), { status: 401, headers: LIVE_HEADERS() });
+      const minute = Math.floor(Date.now() / 60000), hk = "w:" + who + ":" + minute;
+      readHits.set(hk, (readHits.get(hk) || 0) + 1);
+      if (readHits.size > 5000) readHits.clear();
+      if (readHits.get(hk) > 60) return new Response("Slow down a little.", { status: 429, headers: LIVE_HEADERS() });
+      try { return await liveBrowse(env, url, url.searchParams.get("t")); }
+      catch { return new Response(livePage("Oops", "<p>Couldn't load that page.</p>", url.searchParams.get("t"), url.origin, "https://dialedup.lol/"), { headers: LIVE_HEADERS() }); }
+    }
     if (req.method === "GET" && url.pathname.startsWith("/f/")) {
       const id = url.pathname.slice(3);
       if (!/^[a-f0-9]{32}$/.test(id)) return new Response("not found", { status: 404, headers: cors(req) });
@@ -292,8 +489,24 @@ export default {
       }
       let target;
       try { target = new URL(String(body.u || "")); } catch { return json(req, { error: "That isn't a web address." }, 400); }
+      // Google (and other search engines): DialedUp's own search page with real results
+      if (/(^|\.)(google\.[a-z.]+|bing\.com|duckduckgo\.com|search\.yahoo\.com)$/i.test(target.hostname)) {
+        const q = (target.searchParams.get("q") || target.searchParams.get("p") || "").trim().slice(0, 200);
+        if (!q || !/\/(search|html|lite)?\/?$/.test(target.pathname)) return json(req, { search: true, q: "", results: [] });
+        return json(req, await webSearch(q));
+      }
       try { return json(req, await readPage(target)); }
       catch (e) { return json(req, { error: "Couldn't load that page." }, 200); }
+    }
+
+    // ----- A browsing pass for live browsing (good for a few hours) -----
+    if (url.pathname === "/browse-pass") {
+      if (!(verified.get(token) > Date.now())) {
+        const check = await dbGet(`users/${me}/screenName`, token, "", ac);
+        if (!check.ok) return json(req, { error: "not signed in" }, 401);
+        verified.set(token, Date.now() + 10 * 60000);
+      }
+      return json(req, { pass: await makePass(env, me), hours: PASS_HOURS, web: `${url.origin}/web` });
     }
 
     // ----- A phone signs up for alerts -----
