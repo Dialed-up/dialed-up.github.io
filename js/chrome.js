@@ -1,5 +1,5 @@
-// The main window's chrome: status strip, menu bar, navigation bar, Favorites and Window menus.
-import { contextMenu, listWindows, restore, cascade, tile, closeAll, closeWindow, frontWindowId } from "./wm.js";
+// The main window's chrome: status strip, menu bar, navigation bar, and Favorites menu.
+import { contextMenu, closeWindow, frontWindowId } from "./wm.js";
 import { favorites, addFavorite, openFavorites, onlineFor, openClock } from "./extras.js";
 import { openBrowser } from "./browser.js";
 import { enableNotifications, sendTestAlert } from "./notify.js";
@@ -53,7 +53,6 @@ export function setupChrome({ runKeyword, screenName, signOff, actions, switchSc
     Games: [["Games Arcade", () => go("games")], ["Trivia Night", () => go("games")], ["Byte Snake", () => go("snake")]],
     Internet: [["DialedUp Browser", () => openBrowser()], ["CNN", () => go("cnn.com")], ["ESPN", () => go("espn.com")],
       ["YouTube", () => go("youtube")], ["Wikipedia", () => go("https://en.wikipedia.org/wiki/AOL")]],
-    Window: null,   // built when opened
     Keyword: [["Go to Keyword…", () => $("keyword").focus()], ["Keyword List", () => go("help")]],
     "Sign Off": [["Switch Screen Name…", switchScreenName], ["Sign Off", signOff]],
     Help: [...(auth.currentUser?.uid === "Dh35JEPVTiWIB96X03RGeiVmQN03" ? [["📊 Site Stats (owner)", () => window.open("stats.html", "_blank")], ["🛡 Reports (owner)", () => go("reports")], ["🛠 Admin Panel (owner)", () => go("admin")]] : []), ["Preferences (Themes)", () => go("preferences")], ["🔊 Sounds", () => go("sounds")], ["Kid-Safe Mode", () => go("kids")], ["Keyword Help", () => go("help")], ["Online Clock", openClock], ["About DialedUp", () => go("about")]],
@@ -62,7 +61,7 @@ export function setupChrome({ runKeyword, screenName, signOff, actions, switchSc
   holder.innerHTML = Object.keys(menus).map((m) => `<button class="menu-item" data-menu="${m}">${m}</button>`).join("");
   holder.querySelectorAll("[data-menu]").forEach((b) => (b.onclick = () => {
     const r = b.getBoundingClientRect();
-    const items = b.dataset.menu === "Window" ? windowMenu() : menus[b.dataset.menu];
+    const items = menus[b.dataset.menu];
     contextMenu(r.left, r.bottom + 2, items.map((it) => (it === "-" ? "-" : { label: it[0], action: it[1] })));
   }));
   // The menu row (File, Edit, Mail…) stays open unless you close it.
@@ -106,14 +105,4 @@ export function setupChrome({ runKeyword, screenName, signOff, actions, switchSc
 
   // Toolbar
   document.querySelectorAll("#toolbar [data-open]").forEach((b) => (b.onclick = () => (actions[b.dataset.open] || (() => go(b.dataset.open)))()));
-}
-
-function windowMenu() {
-  const wins = listWindows();
-  return [
-    ["Cascade", cascade], ["Tile", tile], "-",
-    ...wins.map((w) => [(w.minimized ? "▫️ " : "▪️ ") + w.title, () => restore(w.id)]),
-    ...(wins.length ? ["-"] : []),
-    ["Close All Windows", () => listWindows().forEach((w) => w.id !== "buddies" && closeWindow(w.id))],
-  ];
 }
