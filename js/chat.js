@@ -3,7 +3,7 @@ import {
   auth, db, ref, get, set, update, push, remove, onValue, off, serverTimestamp, onDisconnect,
   query, orderByKey, limitToLast, normalize, conversationID, signOff,
 } from "./firebase.js";
-import { openWindow, closeWindow, getWindow, setTitle, flash, esc, img64, contextMenu, onMenu } from "./wm.js";
+import { openWindow, closeWindow, getWindow, focus, setTitle, flash, esc, img64, contextMenu, onMenu } from "./wm.js";
 import * as sfx from "./sounds.js";
 import { warningLevel, warn, alreadyWarned } from "./extras.js";
 import { imBackgroundFor } from "./prefs.js";
@@ -775,7 +775,7 @@ export function openIM(uid, { quiet = false } = {}) {
   const id = "im." + uid;
   const conv = conversationID(state.uid, uid);
   const existing = getWindow(id);
-  if (existing) { if (!quiet) existing.el.classList.remove("minimized"); return; }
+  if (existing) { if (!quiet) { existing.el.classList.remove("minimized"); focus(id); } return; }
   const myStyle = JSON.parse(localStorage.getItem("du.style") || "null") || { font: "Verdana", size: 14, color: "#000000", bold: false, italic: false, underline: false };
   const refs = [];
   let lastTyping = 0;
