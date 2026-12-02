@@ -289,8 +289,8 @@ export function writeMail(to = "", subject = "", text = "") {
         <p class="error" id="werr"></p>
         <div class="row"><span class="small muted">Mail goes to their DialedUp mailbox.</span><button class="btn primary">Send Now</button></div></form>`;
       const ta = body.querySelector("#mbody");
-      const sig = signature();
-      if (sig && !ta.value.includes(sig)) { ta.value = (ta.value ? "\n\n" + sig + ta.value : "\n\n" + sig); }
+      ta.classList.add("mail-body");
+      applySignature(ta);
       let files = [];
       const paintFiles = () => {
         body.querySelector("#attlist").innerHTML = files.map((f, i) =>
@@ -412,16 +412,43 @@ async function downloadFile(f, btn) {
 // ---------- Signature ----------
 const sigKey = () => "du.sig." + uid();
 const signature = () => localStorage.getItem(sigKey()) || "";
+const sigBlock = (sig) => "\n\n-- \n" + sig;
+
+/** Puts your signature at the bottom of a message box (above a quoted reply), swapping out any old one. */
+function applySignature(ta) {
+  const old = ta.dataset.sig || "", sig = signature();
+  let text = ta.value;
+  if (old && text.includes(sigBlock(old))) text = text.replace(sigBlock(old), "");
+  if (sig) {
+    // replies: the signature goes right above the quoted original, like a real email
+    const q = text.search(/\n*-{3,} [^\n]{1,40} wrote -{3,}/);
+    text = q >= 0 ? text.slice(0, q).replace(/\s+$/, "") + sigBlock(sig) + "\n\n" + text.slice(q).replace(/^\n+/, "")
+      : text.replace(/\s+$/, "") + sigBlock(sig);
+  }
+  ta.value = text;
+  ta.dataset.sig = sig;
+}
+
 export function editSignature() {
+  const refresh = () => document.querySelectorAll("textarea.mail-body").forEach(applySignature);
   openWindow("mail.sig", {
-    title: "Mail Signature", icon: "✍️", width: 320, height: 260,
+    title: "Mail Signature", icon: "✍️", width: 320, height: 280,
     render(body) {
-      body.innerHTML = `<p class="small" style="margin-top:0">This gets added to the bottom of every email you write.</p>
-        <textarea rows="4" style="width:100%" placeholder="e.g. — Pat · thedjtoolbox.com">${esc(signature())}</textarea>
-        <div class="row" style="margin-top:8px"><button class="btn small-btn" data-s="clear">No Signature</button><button class="btn primary small-btn" data-s="save">Save</button></div>`;
-      const ta = body.querySelector("textarea");
-      body.querySelector("[data-s=save]").onclick = () => { localStorage.setItem(sigKey(), ta.value.trim().slice(0, 300)); closeWindow("mail.sig"); };
-      body.querySelector("[data-s=clear]").onclick = () => { localStorage.removeItem(sigKey()); closeWindow("mail.sig"); };
+      body.innerHTML = `<form class="sigform"><p class="small" style="margin-top:0">This gets added to the bottom of every email you write. It saves as you type.</p>
+        <textarea rows="4" style="width:100%" maxlength="300" placeholder="e.g. — Pat · thedjtoolbox.com">${esc(signature())}</textarea>
+        <p class="small muted sig-ok" style="margin:4px 0 0;min-height:1.2em"></p>
+        <div class="row" style="margin-top:6px"><button type="button" class="btn small-btn" data-s="clear">No Signature</button><button class="btn primary small-btn" data-s="save">Save</button></div></form>`;
+      const ta = body.querySelector("textarea"), ok = body.querySelector(".sig-ok");
+      const save = () => {
+        const v = ta.value.trim().slice(0, 300);
+        if (v) localStorage.setItem(sigKey(), v); else localStorage.removeItem(sigKey());
+        refresh();
+        ok.textContent = v ? "✅ Saved" : "No signature";
+      };
+      let t = null;
+      ta.oninput = () => { clearTimeout(t); t = setTimeout(save, 400); };
+      body.querySelector(".sigform").onsubmit = (e) => { e.preventDefault(); clearTimeout(t); save(); closeWindow("mail.sig"); };
+      body.querySelector("[data-s=clear]").onclick = () => { clearTimeout(t); ta.value = ""; save(); closeWindow("mail.sig"); };
     },
   });
 }

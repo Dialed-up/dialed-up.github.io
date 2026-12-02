@@ -329,7 +329,7 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 // so the screen doesn't shift while your finger is on the button.
 document.addEventListener("pointerdown", (e) => {
   if (!typing()) return;
-  const b = e.target.closest?.(".compose button, .compose .btn, button.altcaps, .cform button, .fmt button, .composer .btn");
+  const b = e.target.closest?.(".compose button, .compose .btn, button.altcaps, .cform button, .fmt button, .composer .btn, .sigform button");
   if (b) e.preventDefault();
 }, true);
 
