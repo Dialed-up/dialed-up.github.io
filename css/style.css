@@ -402,6 +402,25 @@ label.check input { width: auto; margin: 0; }
 .br-card img { width: 100%; max-height: 220px; object-fit: cover; border-radius: 12px; margin-bottom: 8px; }
 .br-card .br-site { font-size: 54px; }
 .br-card h3 { margin: 8px 0; color: var(--ink); }
+.br-loading { text-align: center; padding-top: 40px; }
+.br-loading .br-site { font-size: 54px; animation: br-pulse 1s ease-in-out infinite alternate; }
+@keyframes br-pulse { from { opacity: .35; } to { opacity: 1; } }
+.br-rbar { position: sticky; top: 0; z-index: 1; display: flex; justify-content: space-between; gap: 8px; padding: 4px 10px; background: #f6f1ff; border-bottom: 1px solid var(--line); color: #6d5a8c; }
+.br-rbar a { color: var(--grape); font-weight: bold; white-space: nowrap; }
+.br-rtitle { padding: 12px 16px 0; font: bold 20px/1.25 Georgia, serif; color: var(--ink); }
+.br-reader { padding: 6px 16px 24px; font: 15px/1.55 Georgia, serif; color: #222; max-width: 720px; overflow-wrap: anywhere; }
+.br-reader img { max-width: 100%; height: auto; border-radius: 8px; margin: 6px 0; display: block; }
+.br-reader a { color: #1a4fd6; }
+.br-reader h1, .br-reader h2, .br-reader h3, .br-reader h4 { font-family: Verdana, sans-serif; line-height: 1.25; margin: 14px 0 6px; }
+.br-reader h1 { font-size: 21px; } .br-reader h2 { font-size: 18px; } .br-reader h3, .br-reader h4 { font-size: 16px; }
+.br-reader ul, .br-reader ol { padding-left: 22px; }
+.br-reader blockquote { margin: 8px 0; padding-left: 10px; border-left: 3px solid var(--line); color: #555; }
+.br-reader pre { white-space: pre-wrap; background: #f6f6f6; padding: 8px; border-radius: 6px; }
+.br-reader table { border-collapse: collapse; display: block; overflow-x: auto; }
+.br-reader td, .br-reader th { border: 1px solid #ddd; padding: 3px 6px; }
+.br-reader form { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0; }
+.br-reader input[type=text], .br-reader input[type=search] { flex: 1; min-width: 140px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; font-size: 16px; }
+.br-reader button, .br-reader input[type=submit] { padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line); background: #f1eaff; color: var(--grape); font-weight: bold; }
 
 /* Toolbar: always show the written labels */
 #toolbar { overflow-x: auto; scrollbar-width: none; }

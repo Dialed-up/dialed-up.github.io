@@ -110,6 +110,95 @@ async function overLimit(env, uid) {
   return false;
 }
 
+
+// ----- DialedUp Browser "reader view": fetch a real web page and hand back just its readable parts -----
+// No scripts, styles, logins or cookies come through: only text, headings, pictures, links and simple search boxes.
+// The website cleans it again before showing it.
+const READ_TAGS = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "a", "img", "ul", "ol", "li", "blockquote", "pre", "code", "em", "strong", "b", "i", "u",
+  "br", "hr", "figure", "figcaption", "table", "thead", "tbody", "tr", "td", "th", "div", "span", "small", "sup", "sub", "dl", "dt", "dd", "time", "picture",
+  "form", "input", "button", "label", "article", "main", "section"]);
+const READ_DROP = "script, style, noscript, template, svg, canvas, iframe, object, embed, video, audio, nav, footer, aside, head, select, textarea, dialog, " +
+  "[aria-hidden=true], [hidden], [role=navigation], [role=banner], [role=contentinfo], [role=dialog], [class*=cookie], [id*=cookie], [class*=newsletter], [class*=advert], [id*=advert], [class*=paywall]";
+const VOID = new Set(["img", "br", "hr", "input"]);
+const verified = new Map();   // sign-in tokens checked recently (per server copy)
+const readHits = new Map();   // pages per person per minute (per server copy)
+
+function okHost(u) {
+  if (!/^https?:$/.test(u.protocol) || u.username || u.password || (u.port && !["80", "443"].includes(u.port))) return false;
+  const h = u.hostname.toLowerCase();
+  if (!h.includes(".") || /^[\d.]+$/.test(h) || h.includes(":") || h.startsWith("[")) return false;   // no bare names or IP addresses
+  return !/(^|\.)(localhost|local|internal|lan|home|corp|intranet|arpa)$/.test(h);
+}
+const absURL = (v, base) => { try { const u = new URL(v, base); return /^https?:$/.test(u.protocol) ? u.toString() : ""; } catch { return ""; } };
+const attrEsc = (v) => String(v).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+
+async function readPage(target) {
+  let url = new URL(target), res = null;
+  for (let hop = 0; hop < 6; hop++) {
+    if (!okHost(url)) return { error: "That address can't be opened." };
+    res = await fetch(url.toString(), { redirect: "manual", cf: { cacheTtl: 300, cacheEverything: true },
+      headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
+        "accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5", "accept-language": "en-US,en;q=0.9" } });
+    if (res.status >= 300 && res.status < 400 && res.headers.get("location")) { url = new URL(res.headers.get("location"), url); continue; }
+    break;
+  }
+  if (!res || res.status >= 300) return { error: `The site answered ${res ? res.status : "nothing"}.`, status: res?.status };
+  const type = res.headers.get("content-type") || "";
+  if (!/text\/html|application\/xhtml/.test(type)) return { error: "That isn't a web page.", type: type.split(";")[0] };
+  const base = url.toString();
+  let title = "", image = "", desc = "", site = "";
+  const all = [], main = [];
+  let inMain = 0, mainText = 0, allText = 0, size = 0;
+  const LIMIT = 600000;
+  const emit = (h, text = 0) => {
+    if (size > LIMIT) return;
+    size += h.length; all.push(h); allText += text;
+    if (inMain > 0) { main.push(h); mainText += text; }
+  };
+  let inTitle = false;
+  const cleaned = new HTMLRewriter()
+    .on("title", { element(e) { inTitle = true; e.onEndTag(() => { inTitle = false; }); }, text(t) { if (inTitle && title.length < 200) title += t.text; } })
+    .on('meta[property="og:image"], meta[name="twitter:image"]', { element(e) { if (!image) image = absURL(e.getAttribute("content") || "", base); } })
+    .on('meta[property="og:description"], meta[name=description]', { element(e) { if (!desc) desc = (e.getAttribute("content") || "").slice(0, 300); } })
+    .on('meta[property="og:site_name"]', { element(e) { if (!site) site = (e.getAttribute("content") || "").slice(0, 60); } })
+    .on('meta[property="og:title"]', { element(e) { if (!title) title = (e.getAttribute("content") || "").slice(0, 200); } })
+    .on(READ_DROP, { element(e) { e.remove(); } })
+    .transform(res);
+  await new HTMLRewriter()
+    .on("*", {
+      element(e) {
+        const tag = e.tagName.toLowerCase();
+        const isMain = tag === "article" || tag === "main" || e.getAttribute("role") === "main";
+        const keep = READ_TAGS.has(tag), closes = !VOID.has(tag) && e.canHaveContent !== false && !e.selfClosing;
+        if (isMain && closes) inMain++;
+        if (closes && (isMain || keep)) {
+          try { e.onEndTag(() => { if (keep) emit(`</${tag}>`); if (isMain) inMain--; }); } catch { if (isMain) inMain--; }
+        }
+        if (!keep) return;
+        let attrs = "";
+        if (tag === "a") { const h = absURL(e.getAttribute("href") || "", base); if (h) attrs = ` href="${attrEsc(h)}"`; }
+        else if (tag === "img") {
+          const srcset = (e.getAttribute("srcset") || e.getAttribute("data-srcset") || "").split(",").map((x) => x.trim().split(/\s+/)[0]).filter(Boolean);
+          const src = absURL(e.getAttribute("data-src") || e.getAttribute("src") || srcset[srcset.length - 1] || "", base);
+          if (!src || src.startsWith("data:")) return;
+          attrs = ` src="${attrEsc(src)}" alt="${attrEsc((e.getAttribute("alt") || "").slice(0, 200))}"`;
+        } else if (tag === "form") {
+          attrs = ` action="${attrEsc(absURL(e.getAttribute("action") || "", base) || base)}" method="${(e.getAttribute("method") || "get").toLowerCase() === "post" ? "post" : "get"}"`;
+        } else if (tag === "input" || tag === "button") {
+          const type = (e.getAttribute("type") || (tag === "button" ? "submit" : "text")).toLowerCase();
+          if (!["text", "search", "hidden", "submit"].includes(type)) return;
+          for (const a of ["name", "value", "placeholder"]) { const v = e.getAttribute(a); if (v != null) attrs += ` ${a}="${attrEsc(v.slice(0, 300))}"`; }
+          attrs += ` type="${type}"`;
+        }
+        emit(`<${tag}${attrs}>`);
+      },
+    })
+    .onDocument({ text(t) { if (!inTitle && t.text) emit(t.text.replace(/</g, "&lt;").replace(/>/g, "&gt;"), t.text.trim().length); } })
+    .transform(cleaned).arrayBuffer();
+  const pick = mainText > 400 ? main : all;
+  return { url: base, title: title.trim().replace(/\s+/g, " "), image, desc, site, html: pick.join(""), size };
+}
+
 export default {
   async fetch(req, env, ctx) {
     if (req.method === "OPTIONS") return new Response(null, { headers: cors(req) });
@@ -188,6 +277,24 @@ export default {
     const token = String(body.token || "");
     const me = uidOf(token);
     if (!me) return json(req, { error: "sign in first" }, 401);
+
+    // ----- DialedUp Browser reader view (signed-in members only, so it can't be used as a free proxy) -----
+    if (url.pathname === "/read") {
+      const minute = Math.floor(Date.now() / 60000), hk = me + ":" + minute;
+      readHits.set(hk, (readHits.get(hk) || 0) + 1);
+      if (readHits.size > 5000) readHits.clear();
+      if (readHits.get(hk) > 40) return json(req, { error: "Slow down a little." }, 429);
+      if (!(verified.get(token) > Date.now())) {
+        const check = await dbGet(`users/${me}/screenName`, token, "", ac);
+        if (!check.ok) return json(req, { error: "not signed in" }, 401);
+        if (verified.size > 2000) verified.clear();
+        verified.set(token, Date.now() + 10 * 60000);
+      }
+      let target;
+      try { target = new URL(String(body.u || "")); } catch { return json(req, { error: "That isn't a web address." }, 400); }
+      try { return json(req, await readPage(target)); }
+      catch (e) { return json(req, { error: "Couldn't load that page." }, 200); }
+    }
 
     // ----- A phone signs up for alerts -----
     if (url.pathname === "/subscribe" || url.pathname === "/unsubscribe") {

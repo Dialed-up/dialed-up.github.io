@@ -1,6 +1,7 @@
 // The DialedUp Browser: a web browser window inside DialedUp.
-// Big sites (CNN, ESPN, NYT…) refuse to be shown inside other sites, so for those it shows a preview
-// card with a button to open the real page in a new tab. Sites that allow it load right in the window.
+// Sites that allow it load right in the window. Big sites (CNN, ESPN, NYT…) refuse to be shown inside
+// other sites, so those open in "reader view": the DialedUp server fetches the real page and the window
+// shows its text, pictures, links and search boxes (no scripts, logins or ads). ↗ opens the full real site.
 import { openWindow, getWindow, setTitle, esc } from "./wm.js";
 import { addFavorite } from "./extras.js";
 
@@ -9,6 +10,58 @@ const frameFriendly = [
   /(^|\.)wikipedia\.org$/i, /(^|\.)wikimedia\.org$/i, /^www\.youtube-nocookie\.com$/i, /^www\.openstreetmap\.org$/i,
   /(^|\.)archive\.org$/i, /^dialed-up\.github\.io$/i, /^bandcamp\.com$/i, /^w\.soundcloud\.com$/i, /^player\.vimeo\.com$/i, /^player\.twitch\.tv$/i,
 ];
+
+const READER = "https://dialedup-push.stickyarcadecloud.workers.dev/read";
+const SEARCH = (q) => "https://lite.duckduckgo.com/lite/?q=" + encodeURIComponent(q);
+
+/** Asks the DialedUp server for a page's readable parts. */
+async function fetchReader(url) {
+  const { auth, appCheckToken } = await import("./firebase.js");
+  if (!auth.currentUser) return { error: "Sign on to browse." };
+  const token = await auth.currentUser.getIdToken();
+  const r = await fetch(READER, { method: "POST", headers: { "content-type": "application/json", "x-du-appcheck": await appCheckToken() },
+    body: JSON.stringify({ u: url, token }) });
+  return r.json().catch(() => ({ error: "Couldn't load that page." }));
+}
+
+// Rebuilds the page from scratch with only safe pieces: nothing from the site can run code here.
+const KEEP_TAGS = new Set(["P", "H1", "H2", "H3", "H4", "H5", "H6", "A", "IMG", "UL", "OL", "LI", "BLOCKQUOTE", "PRE", "CODE", "EM", "STRONG", "B", "I", "U", "BR", "HR",
+  "FIGURE", "FIGCAPTION", "TABLE", "THEAD", "TBODY", "TR", "TD", "TH", "DIV", "SPAN", "SMALL", "SUP", "SUB", "DL", "DT", "DD", "TIME", "PICTURE", "FORM", "INPUT", "BUTTON", "LABEL",
+  "ARTICLE", "MAIN", "SECTION"]);
+const webURL = (v) => { try { const u = new URL(v); return /^https?:$/.test(u.protocol) ? u.toString() : ""; } catch { return ""; } };
+function cleanCopy(src, out) {
+  for (const n of src.childNodes) {
+    if (n.nodeType === 3) { out.appendChild(document.createTextNode(n.nodeValue)); continue; }
+    if (n.nodeType !== 1) continue;
+    if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|IFRAME|OBJECT|EMBED|SVG|SELECT|TEXTAREA|TITLE)$/i.test(n.tagName)) continue;
+    if (!KEEP_TAGS.has(n.tagName)) { cleanCopy(n, out); continue; }
+    const tag = ["ARTICLE", "MAIN", "SECTION", "PICTURE"].includes(n.tagName) ? "DIV" : n.tagName;
+    const el = document.createElement(tag);
+    if (tag === "A") { const h = webURL(n.getAttribute("href")); if (h) el.setAttribute("href", h); }
+    if (tag === "IMG") {
+      const s = webURL(n.getAttribute("src"));
+      if (!s) continue;
+      el.src = s; el.alt = (n.getAttribute("alt") || "").slice(0, 200); el.loading = "lazy"; el.referrerPolicy = "no-referrer";
+      el.onerror = () => el.remove();
+    }
+    if (tag === "FORM") { el.dataset.action = webURL(n.getAttribute("action")) || ""; el.dataset.method = n.getAttribute("method") === "post" ? "post" : "get"; }
+    if (tag === "INPUT" || tag === "BUTTON") {
+      const t = n.getAttribute("type");
+      if (!["text", "search", "hidden", "submit"].includes(t)) continue;
+      el.type = t;
+      for (const a of ["name", "value", "placeholder"]) if (n.getAttribute(a) != null) el.setAttribute(a, n.getAttribute(a).slice(0, 300));
+      if (t === "text" || t === "search") { el.autocomplete = "off"; el.dataset.noAltcaps = ""; }
+    }
+    if (tag !== "IMG" && tag !== "INPUT") cleanCopy(n, el);
+    out.appendChild(el);
+  }
+}
+
+/** Search results link through DuckDuckGo's redirect: go straight to the real page instead. */
+function unwrap(href) {
+  try { const u = new URL(href); if (/duckduckgo\.com$/.test(u.hostname) && u.pathname === "/l/" && u.searchParams.get("uddg")) return u.searchParams.get("uddg"); } catch {}
+  return href;
+}
 
 const startLinks = [
   ["📰", "CNN", "https://www.cnn.com"], ["📰", "NBC News", "https://www.nbcnews.com"], ["📰", "New York Times", "https://www.nytimes.com"],
@@ -76,7 +129,7 @@ export function openBrowser(url = "", meta = {}) {
         <div class="br-bar">
           <button data-b="back" title="Back">◀<span>Back</span></button><button data-b="fwd" title="Forward">▶<span>Forward</span></button>
           <button data-b="reload" title="Reload">⟳<span>Reload</span></button><button data-b="home" title="Start Page">🏠<span>Start</span></button>
-          <form class="br-form"><input class="br-url" placeholder="Type a web address" autocomplete="off" inputmode="url"><button class="btn small-btn">Go</button></form>
+          <form class="br-form"><input class="br-url" placeholder="Type a web address or search" autocomplete="off" inputmode="url"><button class="btn small-btn">Go</button></form>
           <button data-b="fav" title="Add to Favorites">❤️<span>Save</span></button><button data-b="out" title="Open in a new tab">↗<span>New Tab</span></button>
         </div>
         <div class="br-view"></div>
@@ -105,25 +158,74 @@ export function openBrowser(url = "", meta = {}) {
             allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>`;
           view.querySelector("iframe").onload = () => (msg.textContent = "Done");
         } else {
-          msg.textContent = `${host} opens in its own tab`;
-          view.innerHTML = `<div class="br-card">
-            ${meta?.image ? `<img src="${esc(meta.image)}" alt="">` : `<div class="br-site">🌐</div>`}
-            ${meta?.source ? `<span class="src-tag" style="background:#5b2a86">${esc(meta.source)}</span>` : ""}
-            <h3>${esc(meta?.title || host)}</h3>
-            <p class="small muted">${esc(host)} doesn't allow itself to be shown inside other websites, so it opens in a new tab.</p>
-            <a class="btn primary" href="${esc(url)}" target="_blank" rel="noopener">Read it on ${esc(host)} ↗</a>
-            <p class="small"><a href="#" data-try>Try loading it here anyway</a></p></div>`;
-          view.querySelector("[data-try]").onclick = (e) => {
-            e.preventDefault();
-            view.innerHTML = `<iframe src="${esc(url)}"></iframe>`;
-            msg.textContent = "If this stays blank, the site is blocking it — use ↗";
-          };
+          readerView(url, host, meta);
         }
+      };
+
+      let loadSeq = 0;
+      const readerView = async (url, host, meta) => {
+        const my = ++loadSeq;
+        msg.textContent = `Loading ${host}…`;
+        view.innerHTML = `<div class="br-loading"><div class="br-site">🌐</div><p class="small muted">Dialing up ${esc(host)}…</p></div>`;
+        let d;
+        try { d = await fetchReader(url); } catch { d = { error: "Couldn't reach DialedUp's browser server." }; }
+        if (my !== loadSeq) return;
+        if (!d || d.error || !d.html) { fallbackCard(url, host, meta, d?.error); return; }
+        const tmp = new DOMParser().parseFromString(`<body>${d.html}</body>`, "text/html");
+        const page = document.createElement("div");
+        page.className = "br-reader";
+        cleanCopy(tmp.body, page);
+        if ((page.textContent || "").trim().length < 40) { fallbackCard(url, host, meta, "This page needs the full site to work."); return; }
+        let realHost = host;
+        try { realHost = new URL(d.url).hostname.replace(/^www\./, ""); } catch {}
+        view.innerHTML = `<div class="br-rbar small"><span>📖 Reader view of <b>${esc(d.site || realHost)}</b></span><a href="${esc(webURL(d.url) || url)}" target="_blank" rel="noopener">Full site ↗</a></div>`;
+        if (d.title) { const h = document.createElement("div"); h.className = "br-rtitle"; h.textContent = d.title; view.appendChild(h); }
+        view.appendChild(page);
+        view.scrollTop = 0;
+        if (d.url && d.url !== url && hist[pos]) { hist[pos].url = d.url; urlBox.value = d.url; }
+        setTitle(id, `DialedUp Browser — ${(d.title || realHost).slice(0, 40)}`);
+        msg.textContent = "Done";
+        // Links open right here in the browser
+        page.addEventListener("click", (e) => {
+          const a = e.target.closest("a");
+          if (!a) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const h = a.getAttribute("href");
+          if (h) navigate(unwrap(h));
+        });
+        // Search boxes and other simple forms
+        page.querySelectorAll("form").forEach((f) => (f.onsubmit = (e) => {
+          e.preventDefault();
+          if (f.dataset.method !== "get" || !f.dataset.action) { msg.textContent = "That form only works on the full site ↗"; return; }
+          const u = new URL(f.dataset.action);
+          f.querySelectorAll("input[name]").forEach((i) => u.searchParams.set(i.name, i.value));
+          if (e.submitter?.name) u.searchParams.set(e.submitter.name, e.submitter.value || "");
+          navigate(u.toString());
+        }));
+      };
+
+      const fallbackCard = (url, host, meta, why) => {
+        msg.textContent = `${host} opens in its own tab`;
+        view.innerHTML = `<div class="br-card">
+          ${meta?.image ? `<img src="${esc(meta.image)}" alt="">` : `<div class="br-site">🌐</div>`}
+          ${meta?.source ? `<span class="src-tag" style="background:#5b2a86">${esc(meta.source)}</span>` : ""}
+          <h3>${esc(meta?.title || host)}</h3>
+          <p class="small muted">${why ? esc(why) + " " : ""}${esc(host)} has to open in a new tab.</p>
+          <a class="btn primary" href="${esc(url)}" target="_blank" rel="noopener">Open ${esc(host)} ↗</a>
+          <p class="small"><a href="#" data-try>Try loading it here anyway</a></p></div>`;
+        view.querySelector("[data-try]").onclick = (e) => {
+          e.preventDefault();
+          view.innerHTML = `<iframe src="${esc(url)}"></iframe>`;
+          msg.textContent = "If this stays blank, the site is blocking it — use ↗";
+        };
       };
 
       const navigate = (url, meta = {}) => {
         let u = (url || "").trim();
         if (isYouTubeHome(/^https?:/i.test(u) ? u : "https://" + u)) { import("./youtube.js").then((m) => m.openYouTube()); return; }
+        // Not a web address? Search for it.
+        if (u && !/^https?:\/\//i.test(u) && !u.startsWith("/") && !u.startsWith("home.html") && (/\s/.test(u) || !/^[^\s/]+\.[a-z]{2,}(\/|$|\?|:)/i.test(u))) u = SEARCH(u);
         if (u && !/^https?:\/\//i.test(u) && !u.startsWith("/") && !u.startsWith("home.html")) u = "https://" + u;
         // Easter egg: Wikipedia's front page opens to the article about the online service that started it all
         try { const w = new URL(u); if (/^(www\.|en\.)?(m\.)?wikipedia\.org$/i.test(w.hostname) && /^\/?(wiki\/Main_Page)?$/i.test(w.pathname)) u = "https://en.wikipedia.org/wiki/AOL"; } catch {}
