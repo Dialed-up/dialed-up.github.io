@@ -173,7 +173,7 @@ label.check input { width: auto; margin: 0; }
 .buddy.online .dot { background: #3fc33f; }
 .buddy.away .dot { background: #f0a020; }
 .buddy.idle .dot { background: #b7aecb; }
-.buddy .unread { margin-left: auto; }
+.buddy .unread { margin-left: auto; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: #e0245e; color: #fff; font: bold 11px/18px Verdana, sans-serif; text-align: center; box-sizing: border-box; flex: none; }
 .bl-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
 
 /* IM */

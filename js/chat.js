@@ -315,6 +315,26 @@ function unreadIMCount() {
     && (e.ts || 0) > Number(localStorage.getItem("du.read." + conv) || 0)).length;
 }
 
+// How many IMs from each person you haven't read yet (counted from the conversation, cached until something changes)
+const unreadCounts = new Map();
+let countPaint = null;
+function unreadFrom(uid) {
+  const conv = conversationID(state.uid, uid), e = state.inbox[conv];
+  const readTs = Number(localStorage.getItem("du.read." + conv) || 0);
+  if (!e || e.from === state.uid || state.blocked.has(uid) || (e.ts || 0) <= readTs) return 0;
+  const key = (e.ts || 0) + ":" + readTs, c = unreadCounts.get(conv);
+  if (c?.key === key) return c.n;
+  if (c?.loading !== key) {
+    unreadCounts.set(conv, { key: c?.key, n: c?.n, loading: key });
+    get(query(ref(db, `messages/${conv}`), orderByKey(), limitToLast(100))).then((s) => {
+      let n = 0;
+      s.forEach((m) => { const x = m.val() || {}; if (x.from !== state.uid && !x.unsent && (x.ts || 0) > readTs) n++; });
+      unreadCounts.set(conv, { key, n: Math.max(1, n) });
+    }).catch(() => unreadCounts.set(conv, { key, n: 1 })).finally(() => { clearTimeout(countPaint); countPaint = setTimeout(refreshBuddyList, 50); });
+  }
+  return c?.n || 1;
+}
+
 function refreshBuddyList() {
   paintIMBadge();
   if (state.uid) import("./notify.js").then((m) => m.setBadgePart("im", unreadIMCount()));
@@ -328,18 +348,18 @@ function refreshBuddyList() {
     const u = state.users[uid];
     const p = presence(u);
     const conv = conversationID(state.uid, uid);
-    const unread = state.inbox[conv] && state.inbox[conv].from !== state.uid && (state.inbox[conv].ts || 0) > Number(localStorage.getItem("du.read." + conv) || 0);
+    const unread = unreadFrom(uid);
     return `<div class="buddy ${p}" data-buddy="${esc(uid)}" title="${esc(p)}">
       <span class="dot"></span>${social?.hasStory(uid) ? `<span class="ring ${social.hasNewStory(uid) ? "new" : ""}" data-story="${esc(uid)}" title="See ${esc(name(uid))}'s Homie Update">${iconHTML(uid, 20)}</span>` : iconHTML(uid, 20)}<span>${esc(name(uid))}</span>
       ${p === "idle" ? `<span class="small">(idle ${idleMin(u)})</span>` : ""}
       ${p === "away" ? `<span class="small" title="${esc(u.away)}">📝</span>` : ""}
-      ${unread ? `<span class="unread">✉️</span>` : ""}
+      ${unread ? `<span class="unread" title="${unread} unread IM${unread === 1 ? "" : "s"}">${unread > 99 ? "99+" : unread}</span>` : ""}
       ${nowPlayingOf(uid) ? `<span class="np" title="Now playing: ${esc(nowPlayingOf(uid))}">🎵 ${esc(nowPlayingOf(uid))}</span>` : ""}</div>`;
   };
   const show = localStorage.getItem("du.show") || "everyone";
   const visible = (m) => {
     const p = presence(state.users[m]);
-    return p !== "offline" && !(show === "available" && (p === "away" || p === "idle"));
+    return (p !== "offline" && !(show === "available" && (p === "away" || p === "idle"))) || (p !== "offline" && unreadFrom(m) > 0);
   };
   const groupsHTML = state.groups.map((g) => {
     const on = g.members.filter(visible);
@@ -347,6 +367,7 @@ function refreshBuddyList() {
       ${g.collapsed ? "" : on.sort((a, b) => name(a).localeCompare(name(b))).map(row).join("")}</div>`;
   }).join("");
   const off_ = [...buddyIDs()].filter((m) => presence(state.users[m]) === "offline");
+  const offUnread = off_.filter((m) => unreadFrom(m) > 0);   // homies with unread IMs show even when Offline is folded or hidden
   // IM Requests: people who aren't homies that messaged you (last 7 days)
   const weekAgo = Date.now() - 7 * 86400000;
   const entries = Object.values(state.inbox).filter((e) => e.with && e.with !== state.uid && !state.blocked.has(e.with));
@@ -368,7 +389,7 @@ function refreshBuddyList() {
     ${groupsHTML}
     ${strangers.length ? `<div class="group im-requests"><div class="row" style="align-items:center">${foldBtn("requests", `IM Requests (${strangers.length})`)}
       <a href="#" class="small" data-clear-recent title="Clear all IM Requests">Clear</a></div>${fold("requests") ? "" : strangers.map((u) => row(u).replace('data-buddy=', 'data-recent="1" data-buddy=')).join("")}</div>` : ""}
-    ${show === "everyone" ? `<div class="group">${foldBtn("offline", `Offline (${off_.length})`)}${fold("offline") ? "" : off_.sort((a, b) => name(a).localeCompare(name(b))).map(row).join("")}</div>` : ""}
+    ${show === "everyone" || offUnread.length ? `<div class="group">${foldBtn("offline", `Offline (${off_.length})`)}${(fold("offline") || show !== "everyone" ? offUnread : off_).sort((a, b) => name(a).localeCompare(name(b))).map(row).join("")}</div>` : ""}
     </div>
     <div class="bl-bottom">
       <button class="bl-icon" data-act="im"><span>💬</span>Send IM</button>
