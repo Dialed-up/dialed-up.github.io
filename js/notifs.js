@@ -13,9 +13,10 @@ const TEXT = {
   comment: (n) => `<b>${n}</b> commented on your post`,
   wall: (n) => `<b>${n}</b> wrote on your Wall`,
   homie: (n) => `<b>${n}</b> added you to their Homies List`,
+  roomreq: (n, x) => `<b>${n}</b> wants to join your private room${x.room ? ` <b>🔒 ${esc(x.room)}</b>` : ""}`,
   mention: (n, x) => `<b>${n}</b> mentioned you${x.room ? ` in <b>${esc(x.room)}</b>` : x.pid ? " in a comment" : ""}`,
 };
-const ICON = { like: "❤️", comment: "💬", wall: "📝", homie: "➕", mention: "📣" };
+const ICON = { like: "❤️", comment: "💬", wall: "📝", homie: "➕", mention: "📣", roomreq: "🔒" };
 
 /** Sends someone a notification (never to yourself). */
 export function notify(to, type, extra = {}) {
@@ -120,11 +121,12 @@ function paintList() {
       <span class="notif-txt">${(TEXT[x.type] || TEXT.mention)(esc(x.n || userName(x.from)), x)}${x.text ? `<br><span class="small muted">“${esc(String(x.text).slice(0, 80))}”</span>` : ""}
       <br><span class="small muted">${x.ts ? ago(x.ts) : ""}</span></span></li>`).join("")}</ul>
       <div class="row" style="margin-top:6px"><span></span><button class="btn small-btn" data-clear>Clear all</button></div>`
-    : `<p class="muted" style="text-align:center;margin-top:30px">🔔 No notifications yet.<br><span class="small">Likes, comments, Wall posts, @mentions and people who add you to their Homies List show up here.</span></p>`;
+    : `<p class="muted" style="text-align:center;margin-top:30px">🔔 No notifications yet.<br><span class="small">Likes, comments, Wall posts, @mentions, private room requests and people who add you to their Homies List show up here.</span></p>`;
   body.querySelectorAll("[data-k]").forEach((li) => (li.onclick = () => {
     const x = list.find(([k]) => k === li.dataset.k)?.[1];
     if (!x) return;
-    if (x.room) import("./people.js").then((m) => m.openRoom(x.room));
+    if (x.type === "roomreq") import("./people.js").then((m) => m.openPeoplePlaza({ privateTab: true }));
+    else if (x.room) import("./people.js").then((m) => m.openRoom(x.room));
     else if (x.type === "homie") openInfo(x.from);
     else if (x.owner) openInfo(x.owner);
     else openInfo(x.from);

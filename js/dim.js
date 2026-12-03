@@ -94,6 +94,7 @@ async function enter(fresh) {
   watchMail();
   import("./notify.js").then((m) => m.subscribePush());
   import("./alertsetup.js").then((m) => m.maybeAskForAlerts());
+  import("./prooms.js").then((m) => { m.afterSignOn(); m.watchRoomRequests(); });
   import("./engage.js").then((m) => m.syncEmailForNudges());
   openBuddyList();
   if (fresh) sfx.welcome();

@@ -22,7 +22,7 @@ const roomKey = (name) => normalize(name);
 const listeners = [];
 
 // ---------- Room browser ----------
-export function openPeoplePlaza() {
+export function openPeoplePlaza({ privateTab = false } = {}) {
   openWindow("plaza", {
     title: "People Plaza — Chat", icon: "💬", width: 380, height: 500,
     onClose: () => { listeners.forEach((r) => off(r)); listeners.length = 0; },
@@ -32,18 +32,20 @@ export function openPeoplePlaza() {
         <div class="row" style="justify-content:flex-start;gap:4px;margin-bottom:8px" id="cats">
           ${Object.keys(categories).map((c, i) => `<button class="btn small-btn${i === 0 ? " primary" : ""}" data-cat="${esc(c)}">${esc(c)}</button>`).join("")}
           <button class="btn small-btn" data-cat="__member">Member Rooms</button>
+          <button class="btn small-btn" data-cat="__private">🔒 Private Rooms</button>
         </div>
         <div id="rooms"></div>
         <div class="panel" style="margin-top:8px"><h3>Start or join a room by name</h3>
           <form id="mk" class="row"><input id="mk-name" placeholder="Room name" style="flex:1">
-            <label class="check" style="margin:0"><input type="checkbox" id="mk-private"> Private</label>
+            <label class="check" style="margin:0"><input type="checkbox" id="mk-private"> Unlisted</label>
             <button class="btn primary small-btn">Go</button></form>
-          <p class="small muted" style="margin:4px 0 0">Private rooms don't show up in Member Rooms — share the name with friends.</p></div>`;
+          <p class="small muted" style="margin:4px 0 0">Unlisted rooms don't show up in Member Rooms. For an invite-only room you control, use 🔒 Private Rooms above.</p></div>`;
       const roomsEl = body.querySelector("#rooms");
       const showCategory = (cat) => {
         listeners.forEach((r) => off(r)); listeners.length = 0;
         body.querySelectorAll("[data-cat]").forEach((b) => b.classList.toggle("primary", b.dataset.cat === cat));
         if (cat === "__member") return showMemberRooms(roomsEl);
+        if (cat === "__private") { import("./prooms.js").then((m) => listeners.push(m.mountMyRooms(roomsEl))); return; }
         const names = categories[cat];
         roomsEl.innerHTML = `<ul class="list">${names.map((n) =>
           `<li class="row"><a href="#" data-room="${esc(n)}">💬 ${esc(n)}</a><span class="small muted" data-count="${roomKey(n)}">…</span></li>`).join("")}</ul>`;
@@ -63,7 +65,7 @@ export function openPeoplePlaza() {
         }
         openRoom(existing?.name || name, "Member Rooms");
       };
-      showCategory(Object.keys(categories)[0]);
+      showCategory(privateTab ? "__private" : Object.keys(categories)[0]);
     },
   });
 }

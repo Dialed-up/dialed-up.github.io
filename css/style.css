@@ -920,3 +920,8 @@ button.altcaps.on { background: linear-gradient(#ffe9fb, #f5d4ff); border-color:
 .alert-setup .as-step { display: inline-block; background: var(--grape); color: #fff; font: bold 11px Verdana, sans-serif; padding: 2px 10px; border-radius: 10px; }
 .alert-setup h3 { margin: 6px 0 4px; color: var(--grape); font-size: 17px; }
 .alert-setup .as-big { font-size: 17px; padding: 12px 22px; border-radius: 24px; }
+
+/* Private rooms: join requests shown to the moderator */
+.pr-requests { display: flex; flex-direction: column; gap: 4px; margin: 4px 0; }
+.pr-req { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; background: #fff8d6; border: 1px solid #f0d97a; border-radius: 8px; padding: 5px 8px; font-size: 13px; }
+.pr-req b { margin-right: auto; }

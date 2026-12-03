@@ -152,6 +152,8 @@ export async function switchScreenName() {
   $("pw").focus();
 }
 
+// A private room invite link (?proom=…): remember it until you're signed on
+import("./prooms.js").then((m) => m.catchLinkFromURL());
 // Came from Instantly (?next=im): after signing on, go back there instead of the DialedUp desktop.
 const nextIM = new URLSearchParams(location.search).get("next") === "im";
 if (nextIM) document.getElementById("signon-form")?.insertAdjacentHTML("afterbegin", `<p class="small" style="margin-top:0">💬 Sign on to open <b>Instantly</b>.</p>`);
@@ -188,6 +190,7 @@ async function enterDesktop(fresh) {
   import("./social.js").then((m) => { m.checkFeed({ popUp: true }); setInterval(() => m.checkFeed(), 120000); });
   import("./notify.js").then((m) => m.subscribePush());
   import("./alertsetup.js").then((m) => m.maybeAskForAlerts());
+  import("./prooms.js").then((m) => { m.afterSignOn(); m.watchRoomRequests(); });
   import("./engage.js").then((m) => m.syncEmailForNudges());
   watchEvents();
   mountMiniPlayer();

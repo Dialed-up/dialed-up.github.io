@@ -25,7 +25,7 @@ function step() {
 /** On sign-on: show the guide if alerts aren't on yet (unless they tapped "Later" recently). */
 export function maybeAskForAlerts() {
   if (step() === "done" || step() === "unsupported" || snoozed()) return;
-  setTimeout(() => { if (!getWindow("alertsetup") && !alertsDone()) openAlertSetup(); }, 9000);
+  setTimeout(() => { if (!getWindow("alertsetup") && !alertsDone() && !document.querySelector(".win[data-id^=\"prjoin.\"]")) openAlertSetup(); }, 9000);
 }
 
 export function openAlertSetup() {

@@ -590,7 +590,7 @@
         ".write": "auth != null && (!root.child('bans/' + auth.uid + '/until').exists() || root.child('bans/' + auth.uid + '/until').val() <= now) && auth.uid === $uid && !newData.exists()",
         "$nid": {
           ".write": "auth != null && (!root.child('bans/' + auth.uid + '/until').exists() || root.child('bans/' + auth.uid + '/until').val() <= now) && (auth.uid === $uid || (!data.exists() && $uid !== auth.uid && newData.child('from').val() === auth.uid && !root.child('blocks/' + $uid + '/' + auth.uid).exists()))",
-          ".validate": "!newData.exists() || (newData.child('type').val().matches(/^(like|comment|wall|homie|mention)$/) && newData.child('n').isString() && newData.child('n').val().length <= 20 && (!newData.child('text').exists() || newData.child('text').val().length <= 120) && (!newData.child('room').exists() || newData.child('room').val().length <= 60) && newData.child('ts').isNumber() && newData.child('ts').val() <= now + 60000)"
+          ".validate": "!newData.exists() || (newData.child('type').val().matches(/^(like|comment|wall|homie|mention|roomreq)$/) && newData.child('n').isString() && newData.child('n').val().length <= 20 && (!newData.child('text').exists() || newData.child('text').val().length <= 120) && (!newData.child('room').exists() || newData.child('room').val().length <= 60) && newData.child('ts').isNumber() && newData.child('ts').val() <= now + 60000)"
         }
       }
     },
@@ -624,6 +624,66 @@
       "$rid": {
         ".write": "auth != null && ((!data.exists() && newData.child('by').val() === auth.uid) || (auth.uid === 'Dh35JEPVTiWIB96X03RGeiVmQN03' && !newData.exists()))",
         ".validate": "!newData.exists() || ($rid.matches(/^[-_A-Za-z0-9]{20}$/) && newData.child('path').isString() && newData.child('path').val().length <= 200 && (newData.child('path').val().beginsWith('posts/') || newData.child('path').val().beginsWith('postcomments/') || newData.child('path').val().beginsWith('stories/') || newData.child('path').val().beginsWith('guestbook/') || newData.child('path').val().beginsWith('groups/')) && (!newData.child('preview').exists() || newData.child('preview').val().length <= 200) && (!newData.child('why').exists() || newData.child('why').val().length <= 200))"
+      }
+    },
+    "prooms": {
+      "$rid": {
+        ".validate": "$rid.matches(/^[-_A-Za-z0-9]{12,30}$/)",
+        ".write": "auth != null && root.child('prooms/' + $rid + '/info/owner').val() === auth.uid && !newData.exists()",
+        "info": {
+          ".read": "auth != null",
+          ".write": "auth != null && (!root.child('bans/' + auth.uid + '/until').exists() || root.child('bans/' + auth.uid + '/until').val() <= now) && !data.exists() && newData.child('owner').val() === auth.uid",
+          ".validate": "newData.child('name').isString() && newData.child('name').val().length >= 1 && newData.child('name').val().length <= 60 && newData.child('owner').isString() && newData.child('created').isNumber()"
+        },
+        "code": {
+          ".read": "auth != null && root.child('prooms/' + $rid + '/members/' + auth.uid).exists()",
+          ".write": "auth != null && root.child('prooms/' + $rid + '/info/owner').val() === auth.uid",
+          ".validate": "newData.isString() && newData.val().length >= 12 && newData.val().length <= 40"
+        },
+        "members": {
+          ".read": "auth != null && root.child('prooms/' + $rid + '/members/' + auth.uid).exists()",
+          "$uid": {
+            ".read": "auth != null && auth.uid === $uid",
+            ".write": "auth != null && (root.child('prooms/' + $rid + '/info/owner').val() === auth.uid || (auth.uid === $uid && !newData.exists()))",
+            ".validate": "!newData.exists() || (newData.child('n').isString() && newData.child('n').val().length <= 20 && newData.child('at').isNumber())"
+          }
+        },
+        "requests": {
+          ".read": "auth != null && root.child('prooms/' + $rid + '/info/owner').val() === auth.uid",
+          "$uid": {
+            ".read": "auth != null && auth.uid === $uid",
+            ".write": "auth != null && ((auth.uid === $uid && (!root.child('bans/' + auth.uid + '/until').exists() || root.child('bans/' + auth.uid + '/until').val() <= now) && (!newData.exists() || newData.child('code').val() === root.child('prooms/' + $rid + '/code').val())) || (root.child('prooms/' + $rid + '/info/owner').val() === auth.uid && !newData.exists()))",
+            ".validate": "!newData.exists() || (newData.child('code').isString() && newData.child('n').isString() && newData.child('n').val().length <= 20 && newData.child('ts').isNumber() && newData.child('ts').val() <= now + 60000)"
+          }
+        },
+        "messages": {
+          ".read": "auth != null && root.child('prooms/' + $rid + '/members/' + auth.uid).exists()",
+          "$msg": {
+            ".write": "auth != null && (!root.child('bans/' + auth.uid + '/until').exists() || root.child('bans/' + auth.uid + '/until').val() <= now) && root.child('prooms/' + $rid + '/members/' + auth.uid).exists() && !data.exists() && newData.child('from').val() === auth.uid",
+            ".validate": "newData.child('text').isString() && newData.child('text').val().length <= 1000 && newData.child('name').isString() && newData.child('name').val().length <= 20 && newData.child('ts').isNumber()"
+          }
+        },
+        "here": {
+          ".read": "auth != null && root.child('prooms/' + $rid + '/members/' + auth.uid).exists()",
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid && (!newData.exists() || root.child('prooms/' + $rid + '/members/' + auth.uid).exists())",
+            ".validate": "!newData.exists() || newData.isNumber()"
+          }
+        },
+        "topic": {
+          ".read": "auth != null && root.child('prooms/' + $rid + '/members/' + auth.uid).exists()",
+          ".write": "auth != null && root.child('prooms/' + $rid + '/info/owner').val() === auth.uid",
+          ".validate": "newData.isString() && newData.val().length <= 120"
+        }
+      }
+    },
+    "myprooms": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "$rid": {
+          ".write": "auth != null && auth.uid === $uid && (!newData.exists() || root.child('prooms/' + $rid + '/members/' + $uid).exists())",
+          ".validate": "!newData.exists() || (newData.child('name').isString() && newData.child('name').val().length <= 60)"
+        }
       }
     }
   }

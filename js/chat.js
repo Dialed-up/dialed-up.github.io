@@ -1045,6 +1045,11 @@ function renderIMStatus(uid) {
   setTitle("im." + uid, `${name(uid)} — Instant Message`);
 }
 
+/** Sends a plain IM in your usual style (used for private room invites). */
+export function sendTextIM(uid, text) {
+  const style = JSON.parse(localStorage.getItem("du.style") || "null") || { font: "Verdana", size: 14, color: "#000000" };
+  return sendIM(uid, text, style);
+}
 async function sendIM(uid, text, style, { auto = false, file = null, media = null, gif = null } = {}) {
   const conv = conversationID(state.uid, uid);
   const msg = { from: state.uid, name: state.me.screenName, text, ts: serverTimestamp(),
