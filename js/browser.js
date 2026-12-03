@@ -120,18 +120,16 @@ const canFrame = (url) => {
   try {
     const u = new URL(url, location.href);
     if (u.origin === location.origin) return true;
+    if (/(^|\.)youtube\.com$|^youtu\.be$/i.test(u.hostname)) return false;   // YouTube opens as real YouTube pages (live view)
     if (embedFor(url)) return true;
     return frameFriendly.some((re) => re.test(u.hostname));
   } catch { return false; }
 };
 
-/** YouTube's home page and searches can't be shown inside other sites: send those to the DialedUp YouTube window. */
-const isYouTubeHome = (url) => { try { const u = new URL(url); return /(^|\.)youtube\.com$/.test(u.hostname) && !embedFor(url); } catch { return false; } };
 
 let count = 0;
 export function openBrowser(url = "", meta = {}) {
   const full = url && !/^https?:\/\//i.test(url) && !url.startsWith("/") && !url.startsWith("home.html") ? "https://" + url : url;
-  if (full && (isYouTubeHome(full) || /youtube-nocookie/.test(embedFor(full) || ""))) { import("./youtube.js").then((m) => m.openYouTube(full)); return; }
   const id = "browser"; // one browser window; new links load in it
   const existing = getWindow(id);
   if (existing) { existing.navigate(url, meta); existing.el.classList.remove("minimized"); return; }
@@ -271,7 +269,6 @@ export function openBrowser(url = "", meta = {}) {
 
       const navigate = (url, meta = {}) => {
         let u = (url || "").trim();
-        if (isYouTubeHome(/^https?:/i.test(u) ? u : "https://" + u)) { import("./youtube.js").then((m) => m.openYouTube()); return; }
         // Not a web address? Search for it.
         if (u && !/^https?:\/\//i.test(u) && !u.startsWith("/") && !u.startsWith("home.html") && (/\s/.test(u) || !/^[^\s/]+\.[a-z]{2,}(\/|$|\?|:)/i.test(u))) u = SEARCH(u);
         if (u && !/^https?:\/\//i.test(u) && !u.startsWith("/") && !u.startsWith("home.html")) u = "https://" + u;
@@ -307,8 +304,7 @@ document.addEventListener("click", (e) => {
   if (any && !e.metaKey && !e.ctrlKey && !any.hasAttribute("download") && /^https?:/i.test(any.getAttribute("href") || "") && embedFor(any.href)
       && !/wikipedia\.org/i.test(any.href)) {
     e.preventDefault();
-    if (/youtube-nocookie/.test(embedFor(any.href))) import("./youtube.js").then((m) => m.openYouTube(any.href));
-    else openBrowser(any.href, { title: any.textContent.trim().slice(0, 60) });
+    openBrowser(any.href, { title: any.textContent.trim().slice(0, 60) });
     return;
   }
   const a = e.target.closest("a[data-browse]");

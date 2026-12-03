@@ -264,7 +264,7 @@ const keywords = {
   about: openAbout,
   browser: () => openBrowser(), web: () => openBrowser(), internet: () => openBrowser(), www: () => openBrowser(),
   cnn: () => openBrowser("https://www.cnn.com"), espn: () => openBrowser("https://www.espn.com"),
-  youtube: () => import("./youtube.js").then((m) => m.openYouTube()), videos: () => import("./youtube.js").then((m) => m.openYouTube()), wikipedia: () => openBrowser("https://en.wikipedia.org/wiki/AOL"),
+  youtube: () => openBrowser("https://www.youtube.com/"), videos: () => openBrowser("https://www.youtube.com/"), wikipedia: () => openBrowser("https://en.wikipedia.org/wiki/AOL"),
   locate: () => openLocate(), find: () => openLocate(), whereis: () => openLocate(),
   polls: openPolls, poll: openPolls, vote: openPolls, qotd: openPolls, question: openPolls,
   movies: openMovies, movie: openMovies, showtimes: openMovies, film: openMovies,
@@ -306,7 +306,7 @@ function openAbout() {
       body.innerHTML = `<div style="text-align:center"><img src="img/wordmark.png" width="170" alt="DialedUp">
         <h2 class="brand" style="font-size:26px">Dialed<span>Up</span></h2>
         <p class="tagline">The online service that never logged off.</p>
-        <p class="small">Version 26.0 (build 1202.2356) · Still connecting since '96.</p>
+        <p class="small">Version 26.0 (build 1203.0019) · Still connecting since '96.</p>
         <p class="small muted">DialedUp is an independent, fan-made throwback. Not affiliated with, endorsed by, or connected to AOL, AIM, Yahoo or Bending Spoons. All trademarks belong to their owners.</p></div>`;
     },
   });

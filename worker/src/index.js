@@ -362,10 +362,88 @@ async function liveAsset(env, url) {
     "x-content-type-options": "nosniff" } });
 }
 
+// ----- YouTube: real YouTube pages (home, search, channels) read on the server, videos play in YouTube's own player -----
+const YT_HOST = /^(www\.|m\.|music\.)?youtube\.com$|^youtu\.be$/i;
+const txt = (t) => (t ? t.simpleText || (t.runs || []).map((r) => r.text).join("") || t.content || "" : "");
+function ytVideos(data) {
+  const out = [], seen = new Set();
+  const walk = (o, depth) => {
+    if (!o || typeof o !== "object" || depth > 40 || out.length >= 60) return;
+    if (Array.isArray(o)) { for (const x of o) walk(x, depth + 1); return; }
+    const v = o.videoRenderer || o.gridVideoRenderer || o.compactVideoRenderer || o.playlistVideoRenderer;
+    if (v?.videoId && !seen.has(v.videoId)) {
+      seen.add(v.videoId);
+      out.push({ id: v.videoId, title: txt(v.title), channel: txt(v.ownerText || v.longBylineText || v.shortBylineText), len: txt(v.lengthText),
+        views: txt(v.shortViewCountText || v.viewCountText), when: txt(v.publishedTimeText) });
+    }
+    const lk = o.lockupViewModel;
+    if (lk?.contentId && /VIDEO/.test(lk.contentType || "") && !seen.has(lk.contentId)) {
+      seen.add(lk.contentId);
+      const md = lk.metadata?.lockupMetadataViewModel;
+      const rows = (md?.metadata?.contentMetadataViewModel?.metadataRows || []).map((r) => (r.metadataParts || []).map((p) => p.text?.content).filter(Boolean).join(" · "));
+      out.push({ id: lk.contentId, title: md?.title?.content || "", channel: rows[0] || "", views: rows[1] || "", len: "", when: "" });
+    }
+    const sh = o.shortsLockupViewModel || o.reelItemRenderer;
+    const sid = sh?.onTap?.innertubeCommand?.reelWatchEndpoint?.videoId || sh?.videoId;
+    if (sid && !seen.has(sid)) { seen.add(sid); out.push({ id: sid, title: sh.overlayMetadata?.primaryText?.content || txt(sh.headline) || "Short", channel: "", views: sh.overlayMetadata?.secondaryText?.content || "", len: "Short", when: "" }); }
+    for (const k in o) if (k !== "videoRenderer") walk(o[k], depth + 1);
+  };
+  walk(data, 0);
+  return out.filter((v) => /^[\w-]{11}$/.test(v.id));
+}
+const YT_STYLE = `<style>body{background:#0f0f0f;color:#f1f1f1}.wrap{max-width:1100px}.logo{color:#fff}.logo b{background:#6a2fb0;color:#fff;border-radius:8px;padding:0 7px;margin-right:4px}.logo small{font:12px Verdana;color:#aaa;margin-left:6px}
+input{background:#121212;color:#fff;border-color:#303030}button{background:#272727}.chips{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}.chips a{background:#272727;color:#f1f1f1;padding:5px 12px;border-radius:8px;text-decoration:none;font-size:13px}
+.g{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:16px 12px;margin-top:10px}.v{color:#f1f1f1;text-decoration:none;display:block}.th{position:relative;display:block}
+.th img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:12px;background:#222;display:block}.th i{position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,.8);color:#fff;font:bold 12px Verdana;padding:1px 4px;border-radius:4px;font-style:normal}
+.t{font-weight:bold;font-size:14px;line-height:1.3;margin:7px 0 3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.c,.m{color:#aaa;font-size:12px}.m a{color:#3ea6ff}
+.pl{position:relative;width:100%;aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden}.pl iframe{position:absolute;inset:0;width:100%;height:100%;border:0}</style>`;
+const YT_CHIPS = ["Music", "Hip Hop", "House Music", "DJ Mixes", "Gaming", "News", "Sports", "Comedy", "Podcasts", "Movie Trailers", "90s Hits", "Live"];
+function ytShell(title, inner, pass, origin, base, q = "") {
+  const box = `<div class="logo"><b>▶</b>YouTube<small>via DialedUp</small></div><form action="https://www.youtube.com/results" method="get"><input name="search_query" value="${htmlEsc(q)}" placeholder="Search YouTube"><button>🔎</button></form>
+    <div class="chips">${YT_CHIPS.map((c) => `<a href="https://www.youtube.com/results?search_query=${encodeURIComponent(c)}">${htmlEsc(c)}</a>`).join("")}</div>`;
+  return livePage(title, box + inner, pass, origin, base).replace("</head>", YT_STYLE + "</head>");
+}
+const ytGrid = (vids) => `<div class="g">${vids.map((v) => `<a class="v" href="https://www.youtube.com/watch?v=${v.id}"><span class="th"><img src="https://i.ytimg.com/vi/${v.id}/mqdefault.jpg" alt="" loading="lazy">${v.len ? `<i>${htmlEsc(v.len)}</i>` : ""}</span>
+  <div class="t">${htmlEsc(v.title)}</div><div class="c">${htmlEsc(v.channel)}</div><div class="c">${htmlEsc([v.views, v.when].filter(Boolean).join(" · "))}</div></a>`).join("")}</div>`;
+async function ytFetch(u) {
+  const r = await fetch(u, { cf: { cacheTtl: 600, cacheEverything: true }, headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
+    "accept-language": "en-US,en;q=0.9", cookie: "CONSENT=YES+1; SOCS=CAI" } });
+  const h = await r.text();
+  const m = h.match(/ytInitialData\s*=\s*(\{[\s\S]*?\});\s*<\/script>/) || h.match(/ytInitialData"\]\s*=\s*(\{[\s\S]*?\});/);
+  let data = null;
+  try { data = m ? JSON.parse(m[1]) : null; } catch {}
+  const title = (h.match(/<title>([^<]*)<\/title>/) || [])[1] || "YouTube";
+  return { data, title: title.replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/&quot;/g, '"'), status: r.status };
+}
+async function youtubePage(target, pass, origin) {
+  let id = null;
+  if (/^youtu\.be$/i.test(target.hostname)) id = target.pathname.slice(1, 12);
+  else if (target.pathname === "/watch") id = target.searchParams.get("v");
+  else { const m = target.pathname.match(/^\/(shorts|live|embed)\/([\w-]{11})/); if (m) id = m[2]; }
+  if (id && /^[\w-]{11}$/.test(id)) {
+    const { data, title } = await ytFetch(`https://www.youtube.com/watch?v=${id}`).catch(() => ({}));
+    const more = data ? ytVideos(data).filter((v) => v.id !== id).slice(0, 24) : [];
+    const name = (title || "").replace(/ - YouTube$/, "");
+    return ytShell(name || "YouTube", `<div class="pl"><iframe src="https://www.youtube-nocookie.com/embed/${id}?autoplay=1&playsinline=1&rel=0" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe></div>
+      <h2 style="font-size:18px;margin:10px 0 4px">${htmlEsc(name)}</h2><div class="m"><a href="https://www.youtube.com/watch?v=${id}" target="_blank" rel="noopener">Open on YouTube ↗</a></div>
+      ${more.length ? `<h3 style="font-size:15px;margin:16px 0 0">Up next</h3>${ytGrid(more)}` : ""}`, pass, origin, `https://www.youtube.com/watch?v=${id}`);
+  }
+  const q = target.pathname === "/results" ? (target.searchParams.get("search_query") || target.searchParams.get("q") || "").slice(0, 200) : "";
+  const page = target.pathname === "/" || target.pathname === "" ? "https://www.youtube.com/results?search_query=" + encodeURIComponent("popular music videos")
+    : `https://www.youtube.com${target.pathname}${target.search}`;
+  const { data, title } = await ytFetch(page).catch(() => ({}));
+  const vids = data ? ytVideos(data) : [];
+  const head = q ? `Results for “${htmlEsc(q)}”` : target.pathname === "/" ? "Popular right now" : htmlEsc((title || "").replace(/ - YouTube$/, ""));
+  return ytShell(q ? `${q} - YouTube` : "YouTube", `<h3 style="font-size:16px;margin:6px 0 0">${head}</h3>` +
+    (vids.length ? ytGrid(vids) : `<p class="c">YouTube didn't send any videos for this page. <a href="${htmlEsc(target.href)}" target="_blank" rel="noopener" style="color:#3ea6ff">Open it on YouTube ↗</a></p>`),
+    pass, origin, target.href, q);
+}
+
 async function liveBrowse(env, url, pass) {
   const origin = url.origin;
   let target;
   try { target = new URL(url.searchParams.get("u") || ""); } catch { return new Response("Bad address", { status: 400 }); }
+  if (YT_HOST.test(target.hostname)) return new Response(await youtubePage(target, pass, origin), { headers: LIVE_HEADERS() });
   // Google / search engines: DialedUp's own search page with real results (Google blocks servers from its own page)
   if (/(^|\.)(google\.[a-z.]+|bing\.com|duckduckgo\.com|search\.yahoo\.com)$/i.test(target.hostname) && /^\/(search|html\/?|lite\/?|webhp)?$/.test(target.pathname)) {
     const q = (target.searchParams.get("q") || target.searchParams.get("p") || "").trim().slice(0, 200);
