@@ -489,6 +489,65 @@ async function liveBrowse(env, url, pass) {
   return new Response(out.body, { status: res.status === 404 ? 404 : 200, headers: LIVE_HEADERS() });
 }
 
+// ----- Email nudges: "jerry sent you an IM" when you're away, and the owner's Letter to Everyone -----
+// Sent with Resend (free plan). Nothing is sent until the RESEND_KEY secret is added to this Worker.
+// Each member gets at most one nudge a day, and every email has a one-tap unsubscribe link.
+const OWNER_UID = "Dh35JEPVTiWIB96X03RGeiVmQN03";
+const MAIL_FROM = "DialedUp <hello@dialedup.lol>";
+const SITE = "https://dialedup.lol/";
+const realEmail = (e) => typeof e === "string" && /^[^\s@]{1,64}@[^\s@]+\.[a-z]{2,}$/i.test(e) && e.length <= 100 && !/@users\.buddychat\.app$/i.test(e);
+
+async function unsubSig(env, uid) {
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode("du-unsub:" + env.MAIL_KEY), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return [...new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(uid)))].slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+/** Remembers a member's email (sealed) so the server can send them nudges. Only writes when it changed. */
+async function rememberEmail(env, uid, email) {
+  if (!realEmail(email)) return false;
+  email = email.trim().toLowerCase();
+  const old = await env.SUBS.get(`em:${uid}`);
+  if (old && (await unseal(env, old)) === email) return true;
+  await env.SUBS.put(`em:${uid}`, await seal(env, email));
+  return true;
+}
+function emailHTML(heading, lines, button, unsubURL) {
+  const e = (v) => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return `<!doctype html><html><body style="margin:0;background:#efe7fb;font-family:Verdana,Arial,sans-serif">
+<table width="100%" cellpadding="0" cellspacing="0" style="background:#efe7fb;padding:24px 0"><tr><td align="center">
+<table width="100%" cellpadding="0" cellspacing="0" style="max-width:480px;background:#fff;border-radius:14px;overflow:hidden;border:1px solid #d9c9f2">
+<tr><td style="background:linear-gradient(90deg,#5b2a86,#8a4fd1);background-color:#6a2fb0;color:#fff;padding:14px 20px;font:bold 20px Georgia,serif">DialedUp</td></tr>
+<tr><td style="padding:22px 20px;color:#222;font-size:15px;line-height:1.5"><p style="font:bold 18px Verdana,sans-serif;margin:0 0 12px">${e(heading)}</p>
+${lines.map((l) => `<p style="margin:0 0 10px;white-space:pre-wrap">${e(l)}</p>`).join("")}
+<p style="margin:20px 0 6px"><a href="${SITE}" style="background:#6a2fb0;color:#fff;text-decoration:none;padding:11px 20px;border-radius:22px;font-weight:bold;display:inline-block">${e(button)}</a></p></td></tr>
+<tr><td style="padding:12px 20px;background:#f6f1ff;color:#888;font-size:11px">You're getting this because you have a DialedUp account. <a href="${unsubURL}" style="color:#888">Stop these emails</a></td></tr>
+</table></td></tr></table></body></html>`;
+}
+async function sendEmail(env, origin, uid, subject, heading, lines, button) {
+  if (!env.RESEND_KEY) return "no key";
+  if (await env.SUBS.get(`nomail:${uid}`)) return "unsubscribed";
+  const sealed = await env.SUBS.get(`em:${uid}`);
+  const to = sealed && (await unseal(env, sealed));
+  if (!realEmail(to)) return "no email";
+  const unsubURL = `${origin}/unsub?u=${uid}&s=${await unsubSig(env, uid)}`;
+  const r = await fetch("https://api.resend.com/emails", { method: "POST", headers: { authorization: `Bearer ${env.RESEND_KEY}`, "content-type": "application/json" },
+    body: JSON.stringify({ from: MAIL_FROM, to: [to], subject, html: emailHTML(heading, lines, button, unsubURL),
+      text: `${heading}\n\n${lines.join("\n\n")}\n\n${button}: ${SITE}\n\nStop these emails: ${unsubURL}`,
+      headers: { "List-Unsubscribe": `<${unsubURL}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" } }) });
+  return r.ok ? "sent" : `error ${r.status}`;
+}
+/** "You've got something waiting": at most once a day, only when they're not around to see it. */
+async function nudgeByEmail(env, origin, to, them, hasPhoneAlerts, subject, heading, lines) {
+  if (!env.RESEND_KEY) return "no key";
+  if (them.signedOn === true) return "online";
+  const away = typeof them.lastSeen === "number" ? Date.now() - them.lastSeen : null;
+  // phone alerts already reach them if they were around recently; otherwise email after 12 hours away
+  if (away === null ? hasPhoneAlerts : away < (hasPhoneAlerts ? 36 : 12) * 3600000) return "recently active";
+  if (await env.SUBS.get(`mailed:${to}`)) return "already emailed today";
+  const res = await sendEmail(env, origin, to, subject, heading, lines, "Sign On to DialedUp");
+  if (res === "sent") await env.SUBS.put(`mailed:${to}`, "1", { expirationTtl: 22 * 3600 });
+  return res;
+}
+
 export default {
   async fetch(req, env, ctx) {
     if (req.method === "OPTIONS") return new Response(null, { headers: cors(req) });
@@ -497,6 +556,15 @@ export default {
     if (req.method === "GET" && url.pathname === "/") return json(req, { ok: true, service: "DialedUp push" });
 
     // ----- Files people send in IMs (up to 25 MB, kept 24 hours) -----
+    if (req.method === "GET" && url.pathname === "/unsub") {
+      const u = url.searchParams.get("u") || "";
+      const page = (msg) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DialedUp</title>
+<body style="font:16px Verdana,sans-serif;background:#efe7fb;text-align:center;padding:40px 16px"><h2 style="color:#5b2a86">DialedUp</h2><p>${msg}</p><p><a href="${SITE}" style="color:#5b2a86">Go to DialedUp</a></p></body>`, { headers: { "content-type": "text/html; charset=utf-8" } });
+      if (!/^[A-Za-z0-9]{10,40}$/.test(u) || url.searchParams.get("s") !== (await unsubSig(env, u))) return page("That link didn't work.");
+      await env.SUBS.put(`nomail:${u}`, "1");
+      return page("You won't get any more emails from DialedUp. You can turn them back on any time in DialedUp under File → 📧 My Email.");
+    }
+    if (req.method === "POST" && url.pathname === "/unsub") return new Response("ok");   // one-click unsubscribe from mail apps
     if (req.method === "GET" && url.pathname.startsWith("/a/")) {
       try { return await liveAsset(env, url); } catch { return new Response("", { status: 502 }); }
     }
@@ -605,6 +673,46 @@ export default {
       catch (e) { return json(req, { error: "Couldn't load that page." }, 200); }
     }
 
+    // ----- Remember your email for nudges (yours only: read with your own sign-in) -----
+    if (url.pathname === "/remember-email") {
+      let email = null;
+      const look = await identity("lookup", { idToken: token }, ac).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      const acct = look?.users?.[0];
+      if (!acct || acct.localId !== me) return json(req, { error: "not signed in" }, 401);
+      if (realEmail(acct.email) && acct.emailVerified) email = acct.email;
+      if (!email) { const saved = await dbGet(`emails/${me}/email`, token, "", ac); if (saved.ok && realEmail(saved.val)) email = saved.val; }
+      if (body.on === true) await env.SUBS.delete(`nomail:${me}`);
+      if (body.on === false) await env.SUBS.put(`nomail:${me}`, "1");
+      const ok = email ? await rememberEmail(env, me, email) : false;
+      let test = null;
+      if (body.test === true) {
+        if (await overLimit(env, me)) return json(req, { error: "slow down" }, 429);
+        test = !ok ? "no email" : await sendEmail(env, url.origin, me, "✅ DialedUp email test", "It works!",
+          ["This is a test email from DialedUp. When a homie IMs you or sends you mail while you're away, you'll get a quick email like this so you never miss it."], "Open DialedUp");
+      }
+      return json(req, { ok, emails: !(await env.SUBS.get(`nomail:${me}`)), ready: !!env.RESEND_KEY, test });
+    }
+    // ----- Owner: bring everyone's saved emails over, and email a Letter to Everyone -----
+    if (url.pathname === "/owner-emails" || url.pathname === "/announce-email") {
+      if (me !== OWNER_UID) return json(req, { error: "owner only" }, 403);
+      const all = await dbGet("emails", token, "", ac);   // only the owner's sign-in can read this
+      if (!all.ok) return json(req, { error: "not signed in" }, 401);
+      let saved = 0;
+      for (const [uid, v] of Object.entries(all.val || {})) if (/^[A-Za-z0-9]{10,40}$/.test(uid) && (await rememberEmail(env, uid, v?.email))) saved++;
+      if (url.pathname === "/owner-emails") return json(req, { ok: true, saved, ready: !!env.RESEND_KEY });
+      const subject = clip(body.subject, 120), text = String(body.text || "").slice(0, 4000);
+      if (!subject || !text) return json(req, { error: "empty" }, 400);
+      if (!env.RESEND_KEY) return json(req, { error: "email isn't set up yet" }, 503);
+      const list = (await env.SUBS.list({ prefix: "em:" })).keys.map((k) => k.name.slice(3)).filter((u) => u !== OWNER_UID);
+      ctx.waitUntil((async () => {
+        for (const uid of list) {
+          await sendEmail(env, url.origin, uid, `📣 ${subject}`, subject, [text], "Open DialedUp").catch(() => {});
+          await new Promise((r) => setTimeout(r, 600));   // Resend allows about 2 a second
+        }
+      })());
+      return json(req, { ok: true, emailing: list.length });
+    }
+
     // ----- A browsing pass for live browsing (good for a few hours) -----
     if (url.pathname === "/browse-pass") {
       if (!(verified.get(token) > Date.now())) {
@@ -690,7 +798,15 @@ export default {
       const log = (o) => env.SUBS.put(`last:${to}`, JSON.stringify({ at: new Date().toISOString(), kind: body.kind, from: me.slice(0, 5), ...o }), { expirationTtl: 86400 * 3 });
 
       const out = await sendTo(env, to, note, openDevice);
-      await log(out);
+      // Not around? An email nudge too (at most once a day)
+      ctx.waitUntil((async () => {
+        const name = clip((await dbGet(`names/${me}`, token, "", ac)).val || "A homie", 24);
+        const email = body.kind === "im"
+          ? { subject: `💬 ${name} sent you an IM on DialedUp`, heading: `${name} sent you an Instant Message`, lines: [`“${clip(note.body, 140)}”`, "They're waiting on your reply. Sign on to DialedUp to chat back."] }
+          : { subject: `📬 You've got mail from ${name}`, heading: "You've got mail!", lines: [note.body, "Sign on to DialedUp to read it."] };
+        out.email = await nudgeByEmail(env, url.origin, to, v, out.phones > 0, email.subject, email.heading, email.lines).catch(() => "error");
+        await log(out);
+      })());
       return json(req, { ok: true, ...out });
     }
     return json(req, { error: "not found" }, 404);

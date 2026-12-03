@@ -127,12 +127,22 @@ function openAnnounce() {
       body.innerHTML = `<p class="small muted" style="margin-top:0">Lands in every member's Mailbox as a letter from DialedUp, the next time they sign on.</p>
         <form id="an-f"><label>Subject <input id="an-s" maxlength="120" required placeholder="New on DialedUp: Group IMs!"></label>
         <label>Letter <textarea id="an-b" rows="9" maxlength="4000" required></textarea></label>
+        <label class="small" style="display:flex;gap:6px;align-items:center;font-weight:normal"><input type="checkbox" id="an-em" checked style="width:auto"> Also email it to everyone (brings people back who haven't signed on)</label>
         <div class="row"><span></span><button class="btn primary">📣 Send to Everyone</button></div></form>`;
       body.querySelector("#an-f").onsubmit = async (e) => {
         e.preventDefault();
         const subj = body.querySelector("#an-s").value.trim(), text = body.querySelector("#an-b").value.trim();
         if (!subj || !text || !confirm("Send this letter to every member?")) return;
-        try { const { sendAnnouncement } = await import("./engage.js"); await sendAnnouncement(subj, text); alert("📣 Sent! Members get it in their Mailbox when they sign on."); closeWindow("announce"); }
+        try {
+          const { sendAnnouncement, announceByEmail } = await import("./engage.js");
+          await sendAnnouncement(subj, text);
+          let extra = "";
+          if (body.querySelector("#an-em").checked) {
+            const r = await announceByEmail(subj, text).catch(() => null);
+            extra = r?.ok ? `\n\n📧 Also emailing it to ${r.emailing} member${r.emailing === 1 ? "" : "s"}.` : `\n\n📧 The email part didn't go out${r?.error ? ` (${r.error})` : ""}.`;
+          }
+          alert("📣 Sent! Members get it in their Mailbox when they sign on." + extra); closeWindow("announce");
+        }
         catch { alert("Couldn't send it. Make sure the latest database rules are published."); }
       };
     },

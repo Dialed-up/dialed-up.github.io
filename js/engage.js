@@ -380,6 +380,32 @@ export async function openGroup(gid) {
   });
 }
 
+// =================== Email nudges ("jerry sent you an IM" when you're away) ===================
+const NUDGE = "https://dialedup-push.stickyarcadecloud.workers.dev";
+async function nudgeCall(path, data = {}) {
+  const fb = await import("./firebase.js");
+  if (!fb.auth.currentUser) return null;
+  const token = await fb.auth.currentUser.getIdToken();
+  const r = await fetch(NUDGE + path, { method: "POST", headers: { "content-type": "application/json", "x-du-appcheck": await fb.appCheckToken() }, body: JSON.stringify({ ...data, token }) });
+  return r.json().catch(() => null);
+}
+/** Once a day: lets the DialedUp server know your email so it can nudge you. The owner also brings over everyone's saved emails. */
+export async function syncEmailForNudges() {
+  const fb = await import("./firebase.js");
+  const me_ = fb.auth.currentUser?.uid;
+  if (!me_) return;
+  const key = "du.emSync." + me_;
+  if (Date.now() - Number(localStorage.getItem(key) || 0) < 20 * 3600000) return;
+  try {
+    await nudgeCall("/remember-email");
+    if (me_ === OWNER_UID) await nudgeCall("/owner-emails");
+    localStorage.setItem(key, String(Date.now()));
+  } catch {}
+}
+export const emailNudges = (on) => nudgeCall("/remember-email", on === undefined ? {} : { on });
+export const testEmail = () => nudgeCall("/remember-email", { test: true });
+export const announceByEmail = (subject, text) => nudgeCall("/announce-email", { subject, text });
+
 // =================== Your email (private; for important DialedUp news) ===================
 export async function openMyEmail({ nag = false } = {}) {
   const { getMyEmail, saveEmail, validEmail, linkEmail, emailConfirmed } = await import("./firebase.js");
@@ -392,9 +418,27 @@ export async function openMyEmail({ nag = false } = {}) {
         <label>Email <input id="em-i" type="email" autocomplete="email" inputmode="email" maxlength="100" required value="${esc(current || "")}" placeholder="you@example.com" data-no-altcaps></label>
         ${current ? `<p class="small" style="margin:4px 0">${emailConfirmed() ? "✅ Confirmed. You can reset your password with \"Forgot password?\" on the sign-on screen."
           : "⏳ Not confirmed yet. Check your inbox (and spam) for the link from DialedUp, or press Save to send it again."}</p>` : ""}
+        ${current ? `<label class="small" style="display:flex;gap:6px;align-items:center;margin:8px 0;font-weight:normal"><input type="checkbox" id="em-nudge" style="width:auto"> Email me when I miss IMs or mail (at most once a day)</label>
+          <button type="button" class="btn small-btn" id="em-test">📧 Send Me a Test Email</button>` : ""}
         <p class="error" id="em-e"></p>
         <div class="row">${nag ? `<button type="button" class="btn" id="em-later">Later</button>` : "<span></span>"}<button class="btn primary">💾 Save</button></div></form>`;
       body.querySelector("#em-later")?.addEventListener("click", () => closeWindow("myemail"));
+      body.querySelector("#em-test")?.addEventListener("click", async (ev) => {
+        ev.target.disabled = true;
+        const r = await testEmail().catch(() => null);
+        ev.target.disabled = false;
+        toast(r?.test === "sent" ? "📧 Test email sent! Check your inbox (and spam folder)."
+          : r?.test === "no email" ? "📧 Save your email first, then try again."
+          : r?.test === "unsubscribed" ? "📧 Emails are turned off. Tick the box above to turn them on, then try again."
+          : r?.test === "no key" ? "📧 Email sending isn't set up on the server yet."
+          : `📧 The test didn't go out${r?.test ? ` (${r.test})` : r?.error ? ` (${r.error})` : ""}.`);
+      });
+      const nudgeBox = body.querySelector("#em-nudge");
+      if (nudgeBox) {
+        nudgeBox.disabled = true;
+        emailNudges().then((d) => { nudgeBox.checked = d?.emails !== false; nudgeBox.disabled = false; }).catch(() => { nudgeBox.checked = true; nudgeBox.disabled = false; });
+        nudgeBox.onchange = () => emailNudges(nudgeBox.checked).then(() => toast(nudgeBox.checked ? "📧 You'll get an email when you miss IMs or mail." : "📧 No more reminder emails.")).catch(() => {});
+      }
       body.querySelector("#em-f").onsubmit = async (e) => {
         e.preventDefault();
         const v = body.querySelector("#em-i").value.trim();
@@ -402,6 +446,7 @@ export async function openMyEmail({ nag = false } = {}) {
         try {
           await saveEmail(v);
           const res = await linkEmail(v);
+          emailNudges().catch(() => {});
           closeWindow("myemail");
           toast(res === "sent" ? "📧 Saved! Check your email for a link to confirm it."
             : res === "relogin" ? "📧 Saved! Sign off and back on, then save again to get the confirmation email."

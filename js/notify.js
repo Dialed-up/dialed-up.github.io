@@ -54,22 +54,19 @@ const onIPhone = () => /iPhone|iPad|iPod/.test(navigator.userAgent);
 const inApp = () => window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true;
 
 export async function enableNotifications() {
-  if (onIPhone() && !inApp()) {
-    alert("On iPhone, notifications only work in the DialedUp app on your Home Screen.\n\n1. In Safari tap Share → Add to Home Screen\n2. Make sure \"Open as Web App\" is ON\n3. Tap Add, open DialedUp from the new icon, and try again.");
-    return false;
-  }
+  if (onIPhone() && !inApp()) { import("./alertsetup.js").then((m) => m.openAlertSetup()); return false; }
   if (!supported()) {
     alert("This browser can't show notifications.");
     return false;
   }
   if (Notification.permission === "denied") {
     alert(onIPhone()
-      ? "Notifications were turned off for DialedUp.\n\nGo to iPhone Settings → Notifications → DialedUp and turn on Allow Notifications. (If DialedUp isn't listed there, delete the DialedUp icon, add it again from dialedup.lol, and tap Turn On Notifications.)"
+      ? "Notifications were turned off for DialedUp.\n\nGo to iPhone Settings → Notifications → DialedUp and turn on Allow Notifications. (If DialedUp isn't listed there, delete the DialedUp icon, add it again from dialedup.lol, and tap 🔔 Set Up Phone Alerts.)"
       : "Notifications are blocked for this site. Click the 🔒 next to the web address, allow Notifications, then try again.");
     return false;
   }
   const p = await Notification.requestPermission();   // asked right away, on the tap (iPhone requires that)
-  if (p !== "granted") { alert("No problem — you can turn alerts on later from File → 🔔 Turn On Notifications."); return false; }
+  if (p !== "granted") { alert("No problem — you can turn alerts on later from File → 🔔 Set Up Phone Alerts."); return false; }
   localStorage.setItem("du.notify", "1");
   await registration();
   const pushed = await subscribePush();
@@ -138,11 +135,11 @@ export const startOnScreen = () => { myDev = null; markOnScreen(); };
 
 /** Sends a test alert to your own phone(s) 10 seconds from now. */
 export async function sendTestAlert() {
-  if (!notifyOn()) { alert("Turn on notifications first (🔔 Turn On Notifications), then try the test."); return; }
+  if (!notifyOn()) { alert("Turn on notifications first (File → 🔔 Set Up Phone Alerts), then try the test."); return; }
   await subscribePush();
   const res = await post("/test", {});
   if (!res?.ok) { alert("Couldn't reach the alert sender. Check your connection and try again."); return; }
   alert(res.phones
     ? `✅ Test alert on its way!\n\nClose DialedUp now (swipe it away or lock your phone). It arrives in about 10 seconds.`
-    : "This device isn't signed up for alerts yet. Open DialedUp from the Home Screen icon and tap 🔔 Turn On Notifications.");
+    : "This device isn't signed up for alerts yet. Open DialedUp from the Home Screen icon and tap File → 🔔 Set Up Phone Alerts.");
 }

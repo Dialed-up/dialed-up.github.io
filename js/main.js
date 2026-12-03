@@ -187,6 +187,8 @@ async function enterDesktop(fresh) {
   watchReminders();
   import("./social.js").then((m) => { m.checkFeed({ popUp: true }); setInterval(() => m.checkFeed(), 120000); });
   import("./notify.js").then((m) => m.subscribePush());
+  import("./alertsetup.js").then((m) => m.maybeAskForAlerts());
+  import("./engage.js").then((m) => m.syncEmailForNudges());
   watchEvents();
   mountMiniPlayer();
   openWelcome();

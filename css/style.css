@@ -914,3 +914,9 @@ button.altcaps.on { background: linear-gradient(#ffe9fb, #f5d4ff); border-color:
 .post-go { display: inline-flex; gap: 4px; align-items: center; }
 .post-aud { max-width: 130px; padding: 2px 4px; border-radius: 8px; }
 .aud-tag { font-size: 11px; margin-left: 4px; opacity: .8; }
+
+/* Get Alerts on Your Phone guide */
+.alert-setup .as-head { text-align: center; }
+.alert-setup .as-step { display: inline-block; background: var(--grape); color: #fff; font: bold 11px Verdana, sans-serif; padding: 2px 10px; border-radius: 10px; }
+.alert-setup h3 { margin: 6px 0 4px; color: var(--grape); font-size: 17px; }
+.alert-setup .as-big { font-size: 17px; padding: 12px 22px; border-radius: 24px; }

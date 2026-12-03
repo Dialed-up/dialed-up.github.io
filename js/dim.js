@@ -93,6 +93,8 @@ async function enter(fresh) {
   watchCalls(userName);
   watchMail();
   import("./notify.js").then((m) => m.subscribePush());
+  import("./alertsetup.js").then((m) => m.maybeAskForAlerts());
+  import("./engage.js").then((m) => m.syncEmailForNudges());
   openBuddyList();
   if (fresh) sfx.welcome();
 }
@@ -134,7 +136,7 @@ $("start").onclick = () => {
     { label: "🔎 Locate a Member", action: () => import("./more.js").then((m) => m.openLocate()) },
     "-",
     { label: "🖼 Change Backdrop", action: changeBackdrop },
-    { label: "🔔 Turn On Notifications", action: () => enableNotifications() },
+    { label: "🔔 Set Up Phone Alerts", action: () => import("./alertsetup.js").then((m) => m.openAlertSetup()) },
     { label: "🔔 Send Me a Test Alert", action: () => sendTestAlert() },
     { label: "🎙 Podcasts", action: () => import("./podcasts.js").then((m) => m.openPodcasts()) },
     { label: sfx.isMuted() ? "🔈 Sounds On" : "🔇 Sounds Off", action: () => sfx.setMuted(!sfx.isMuted()) },
