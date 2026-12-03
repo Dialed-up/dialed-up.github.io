@@ -303,6 +303,7 @@ function liveHelper(pass, base, origin) {
   const cfg = JSON.stringify({ p: pass, b: base, o: origin }).replace(/</g, "\\u003c");
   return `<script>(function(){var C=${cfg};
 var W=C.o+"/web?t="+encodeURIComponent(C.p)+"&u=";
+try{var B=new URL(C.b);history.replaceState(history.state,"",location.origin+B.pathname+B.search+B.hash)}catch(e){}
 function abs(u){try{return new URL(u,C.b)}catch(e){return null}}
 function go(u,newTab){var x=abs(u);if(!x||!/^https?:$/.test(x.protocol))return false;
  if(newTab){window.open(x.href,"_blank","noopener");return true}
@@ -344,6 +345,23 @@ function searchPage(d, pass, origin) {
     pass, origin, `https://www.google.com/search?q=${encodeURIComponent(q)}`);
 }
 
+// Code files from the site (app scripts) need the site's OK to run from another address, so they come through here too
+const ASSET_TYPES = /^(text\/javascript|application\/(x-)?javascript|application\/json|application\/wasm|text\/css|font\/|application\/font|application\/x-font|image\/|application\/manifest\+json)/;
+async function liveAsset(env, url) {
+  const parts = url.pathname.split("/");   // ["", "a", pass, host, ...path]
+  if (!(await checkPass(env, parts[2]))) return new Response("", { status: 401 });
+  let target;
+  try { target = new URL(`https://${parts[3]}/${parts.slice(4).join("/")}${url.search}`); } catch { return new Response("", { status: 400 }); }
+  if (!okHost(target)) return new Response("", { status: 400 });
+  const r = await fetch(target.toString(), { cf: { cacheTtl: 3600, cacheEverything: true }, headers: {
+    "user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1", accept: "*/*" } });
+  const type = r.headers.get("content-type") || "";
+  if (!ASSET_TYPES.test(type)) return new Response("", { status: r.ok ? 415 : r.status });
+  if (Number(r.headers.get("content-length") || 0) > 15 * 1024 * 1024) return Response.redirect(target.toString(), 302);
+  return new Response(r.body, { status: r.status, headers: { "content-type": type, "access-control-allow-origin": "*", "cache-control": "public, max-age=3600",
+    "x-content-type-options": "nosniff" } });
+}
+
 async function liveBrowse(env, url, pass) {
   const origin = url.origin;
   let target;
@@ -372,6 +390,9 @@ async function liveBrowse(env, url, pass) {
   if (!/text\/html|application\/xhtml/.test(type)) return Response.redirect(cur.toString(), 302);
   if (res.status >= 400 && res.status !== 404) return oops(`${cur.hostname} won't let DialedUp's browser in right now (error ${res.status}). It opens fine in a new tab.`);
   const base = cur.toString();
+  const viaUs = (v) => {
+    try { const u = new URL(v, base); return u.protocol === "https:" ? `${origin}/a/${pass}/${u.host}${u.pathname}${u.search}` : v; } catch { return v; }
+  };
   let injected = false;
   const inject = liveHelper(pass, base, origin);
   const out = new HTMLRewriter()
@@ -382,6 +403,10 @@ async function liveBrowse(env, url, pass) {
     .on("a[target], form[target]", { element(e) { e.removeAttribute("target"); } })
     .on("link[rel=manifest], link[rel=serviceworker]", { element(e) { e.remove(); } })
     .on("[integrity]", { element(e) { e.removeAttribute("integrity"); } })
+    // app code: module scripts and anything marked crossorigin
+    .on("script[src]", { element(e) { if ((e.getAttribute("type") || "") === "module" || e.hasAttribute("crossorigin")) e.setAttribute("src", viaUs(e.getAttribute("src"))); } })
+    .on("link[href]", { element(e) { const rel = (e.getAttribute("rel") || "").toLowerCase();
+      if (rel === "modulepreload" || (e.hasAttribute("crossorigin") && /stylesheet|preload/.test(rel))) e.setAttribute("href", viaUs(e.getAttribute("href"))); } })
     .transform(new Response(res.body, { status: 200, headers: { "content-type": type } }));
   return new Response(out.body, { status: res.status === 404 ? 404 : 200, headers: LIVE_HEADERS() });
 }
@@ -394,6 +419,9 @@ export default {
     if (req.method === "GET" && url.pathname === "/") return json(req, { ok: true, service: "DialedUp push" });
 
     // ----- Files people send in IMs (up to 25 MB, kept 24 hours) -----
+    if (req.method === "GET" && url.pathname.startsWith("/a/")) {
+      try { return await liveAsset(env, url); } catch { return new Response("", { status: 502 }); }
+    }
     if (req.method === "GET" && url.pathname === "/web") {
       const who = await checkPass(env, url.searchParams.get("t"));
       if (!who) return new Response(livePage("Sign on again", `<div class="logo">🔒 Browsing pass expired</div><p>Close and reopen the DialedUp Browser to keep browsing.</p>`, "", url.origin, "https://dialedup.lol/"), { status: 401, headers: LIVE_HEADERS() });
